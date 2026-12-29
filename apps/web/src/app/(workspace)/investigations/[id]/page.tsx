@@ -129,7 +129,11 @@ export default function InvestigationDetailPage() {
       setActionMessage(successText);
     } catch (err) {
       if (err instanceof ApiRequestError) {
-        setActionError(err.message);
+        setActionError(
+          err.status === 409
+            ? `${err.message} Click Refresh to load the latest record.`
+            : err.message,
+        );
       } else {
         setActionError("Action failed.");
       }
@@ -199,6 +203,14 @@ export default function InvestigationDetailPage() {
         description={`${detail.category}${detail.fraud_typology ? ` · ${detail.fraud_typology}` : ""}`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => void load()}
+            >
+              Refresh
+            </Button>
             {canWrite && !isClosed ? (
               <Button variant="secondary" size="sm" onClick={() => setEditing((v) => !v)}>
                 {editing ? "Cancel Edit" : "Edit Metadata"}
@@ -377,7 +389,7 @@ export default function InvestigationDetailPage() {
                       loading={busy}
                       onClick={() =>
                         void runAction(
-                          () => changeInvestigationStatus(detail.id, next),
+                          () => changeInvestigationStatus(detail.id, next, detail.version),
                           `Status changed to ${STATUS_LABELS[next]}.`,
                         )
                       }
@@ -416,7 +428,7 @@ export default function InvestigationDetailPage() {
                     loading={busy}
                     onClick={() =>
                       void runAction(
-                        () => assignInvestigation(detail.id, selectedAssignee || null),
+                        () => assignInvestigation(detail.id, selectedAssignee || null, detail.version),
                         "Assignment updated.",
                       )
                     }
@@ -448,7 +460,7 @@ export default function InvestigationDetailPage() {
                   disabled={closureReason.trim().length < 5}
                   onClick={() =>
                     void runAction(
-                      () => closeInvestigation(detail.id, closureReason.trim()),
+                      () => closeInvestigation(detail.id, closureReason.trim(), detail.version),
                       "Investigation closed.",
                     )
                   }
@@ -466,7 +478,7 @@ export default function InvestigationDetailPage() {
                   loading={busy}
                   onClick={() =>
                     void runAction(
-                      () => reopenInvestigation(detail.id),
+                      () => reopenInvestigation(detail.id, detail.version),
                       "Investigation reopened.",
                     )
                   }

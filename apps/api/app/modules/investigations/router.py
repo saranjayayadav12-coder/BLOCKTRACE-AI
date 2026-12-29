@@ -18,6 +18,7 @@ from apps.api.app.modules.investigations.schemas import (
     InvestigationAuditEventResponse,
     InvestigationListResponse,
     InvestigationResponse,
+    ReopenInvestigationRequest,
     UpdateInvestigationRequest,
     UserSummary,
 )
@@ -153,7 +154,11 @@ async def assign(
 ) -> InvestigationResponse:
     try:
         investigation = await assign_investigation(
-            db, investigation_id, auth.user, payload.assigned_to_id
+            db,
+            investigation_id,
+            auth.user,
+            payload.assigned_to_id,
+            expected_version=payload.version,
         )
         return await serialize_investigation(db, investigation)
     except InvestigationError as exc:
@@ -169,7 +174,11 @@ async def change_status(
 ) -> InvestigationResponse:
     try:
         investigation = await change_investigation_status(
-            db, investigation_id, auth.user, payload.status
+            db,
+            investigation_id,
+            auth.user,
+            payload.status,
+            expected_version=payload.version,
         )
         return await serialize_investigation(db, investigation)
     except InvestigationError as exc:
@@ -185,7 +194,11 @@ async def close(
 ) -> InvestigationResponse:
     try:
         investigation = await close_investigation(
-            db, investigation_id, auth.user, payload.closure_reason
+            db,
+            investigation_id,
+            auth.user,
+            payload.closure_reason,
+            expected_version=payload.version,
         )
         return await serialize_investigation(db, investigation)
     except InvestigationError as exc:
@@ -195,11 +208,17 @@ async def close(
 @router.post("/{investigation_id}/reopen", response_model=InvestigationResponse)
 async def reopen(
     investigation_id: str,
+    payload: ReopenInvestigationRequest | None = None,
     db: AsyncSession = Depends(get_db_session),  # noqa: B008
     auth: AuthContext = Depends(_require_reopen_csrf),  # noqa: B008
 ) -> InvestigationResponse:
     try:
-        investigation = await reopen_investigation(db, investigation_id, auth.user)
+        investigation = await reopen_investigation(
+            db,
+            investigation_id,
+            auth.user,
+            expected_version=payload.version if payload else None,
+        )
         return await serialize_investigation(db, investigation)
     except InvestigationError as exc:
         raise _map_domain_error(exc) from exc

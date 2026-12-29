@@ -39,7 +39,7 @@ from apps.api.app.modules.investigations.schemas import (
     UpdateInvestigationRequest,
     UserSummary,
 )
-from sqlalchemy import asc, desc, func, or_, select
+from sqlalchemy import asc, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -107,6 +107,72 @@ async def _load_users_map(session: AsyncSession, user_ids: set[str]) -> dict[str
         return {}
     result = await session.execute(select(User).where(User.id.in_(user_ids)))
     return {u.id: UserSummary.model_validate(u) for u in result.scalars().all()}
+
+
+async def _atomic_versioned_update(
+    session: AsyncSession,
+    *,
+    investigation_id: str,
+    expected_version: int,
+    values: dict[str, Any],
+) -> None:
+    """Apply an atomic compare-and-swap update guarding against concurrent overwrites."""
+    now = datetime.now(tz=UTC)
+    stmt = (
+        update(Investigation)
+        .where(Investigation.id == investigation_id, Investigation.version == expected_version)
+        .values(**values, version=expected_version + 1, updated_at=now)
+    )
+    result = await session.execute(stmt)
+    if (result.rowcount or 0) != 1:  # type: ignore[attr-defined]
+        raise InvestigationConflictError(
+            "Investigation was modified by another request. Refresh and try again."
+        )
+    await session.flush()
+
+
+async def _reload_investigation(
+    session: AsyncSession,
+    investigation_id: str,
+) -> Investigation:
+    result = await session.execute(
+        select(Investigation)
+        .where(Investigation.id == investigation_id)
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one()
+
+
+async def _atomic_versioned_update(
+    session: AsyncSession,
+    *,
+    investigation_id: str,
+    expected_version: int,
+    values: dict[str, Any],
+) -> None:
+    """Apply an atomic compare-and-swap update guarding against concurrent overwrites."""
+    now = datetime.now(tz=UTC)
+    stmt = (
+        update(Investigation)
+        .where(Investigation.id == investigation_id, Investigation.version == expected_version)
+        .values(**values, version=expected_version + 1, updated_at=now)
+    )
+    result = await session.execute(stmt)
+    if (result.rowcount or 0) != 1:  # type: ignore[attr-defined]
+        raise InvestigationConflictError(
+            "Investigation was modified by another request. Refresh and try again."
+        )
+    await session.flush()
+
+
+async def _reload_investigation(
+    session: AsyncSession,
+    investigation_id: str,
+) -> Investigation:
+    result = await session.execute(
+        select(Investigation).where(Investigation.id == investigation_id).execution_options(populate_existing=True)
+    )
+    return result.scalar_one()
 
 
 async def _record_event(
@@ -355,6 +421,7 @@ async def update_investigation(
         raise InvestigationConflictError(
             "Investigation was modified by another request. Refresh and try again."
         )
+    expected_version = payload.version if payload.version is not None else investigation.version
 
     changes: dict[str, dict[str, Any]] = {}
     updates = payload.model_dump(exclude_unset=True, exclude={"version"})
@@ -379,9 +446,15 @@ async def update_investigation(
         raise InvestigationError("reported_loss_currency is required when an amount is provided.")
 
     if changes:
-        investigation.version += 1
-        investigation.updated_at = datetime.now(tz=UTC)
-        await session.flush()
+        field_values = {k: getattr(investigation, k) for k in changes}
+        # Revert in-memory pending mutation so only the CAS UPDATE writes to the DB.
+        await session.refresh(investigation)
+        await _atomic_versioned_update(
+            session,
+            investigation_id=investigation.id,
+            expected_version=expected_version,
+            values=field_values,
+        )
         await _record_event(
             session,
             investigation_id=investigation.id,
@@ -389,6 +462,7 @@ async def update_investigation(
             event_type=InvestigationEventType.UPDATED,
             metadata={"changes": changes},
         )
+        return await _reload_investigation(session, investigation.id)
     return investigation
 
 
@@ -397,11 +471,17 @@ async def assign_investigation(
     investigation_id: str,
     actor: User,
     assigned_to_id: str | None,
+    *,
+    expected_version: int | None = None,
 ) -> Investigation:
     """Assign or unassign an investigation (ADMIN / investigations:assign)."""
     investigation = await get_investigation_or_raise(session, investigation_id, actor)
     if not has_permission(actor.role, Permission.INVESTIGATIONS_ASSIGN):
         raise InvestigationForbiddenError("Insufficient permissions to assign investigations.")
+    if expected_version is not None and expected_version != investigation.version:
+        raise InvestigationConflictError(
+            "Investigation was modified by another request. Refresh and try again."
+        )
 
     if assigned_to_id is not None:
         target_res = await session.execute(select(User).where(User.id == assigned_to_id))
@@ -413,10 +493,12 @@ async def assign_investigation(
     if previous_id == assigned_to_id:
         return investigation
 
-    investigation.assigned_to_id = assigned_to_id
-    investigation.version += 1
-    investigation.updated_at = datetime.now(tz=UTC)
-    await session.flush()
+    await _atomic_versioned_update(
+        session,
+        investigation_id=investigation.id,
+        expected_version=investigation.version,
+        values={"assigned_to_id": assigned_to_id},
+    )
     await _record_event(
         session,
         investigation_id=investigation.id,
@@ -424,7 +506,7 @@ async def assign_investigation(
         event_type=InvestigationEventType.ASSIGNED,
         metadata={"from_user_id": previous_id, "to_user_id": assigned_to_id},
     )
-    return investigation
+    return await _reload_investigation(session, investigation.id)
 
 
 async def change_investigation_status(
@@ -432,11 +514,17 @@ async def change_investigation_status(
     investigation_id: str,
     actor: User,
     target_status: InvestigationStatus,
+    *,
+    expected_version: int | None = None,
 ) -> Investigation:
     """Validate and apply an explicit lifecycle transition."""
     investigation = await get_investigation_or_raise(session, investigation_id, actor)
     if not can_modify_investigation(actor, investigation):
         raise InvestigationForbiddenError("Insufficient permissions to change status.")
+    if expected_version is not None and expected_version != investigation.version:
+        raise InvestigationConflictError(
+            "Investigation was modified by another request. Refresh and try again."
+        )
     if target_status == InvestigationStatus.CLOSED:
         raise InvestigationConflictError("Use the /close endpoint with a closure reason.")
     if not can_transition(investigation.status, target_status):
@@ -445,13 +533,15 @@ async def change_investigation_status(
         )
 
     previous_status = investigation.status
-    now = datetime.now(tz=UTC)
-    investigation.status = target_status.value
+    values: dict[str, Any] = {"status": target_status.value}
     if target_status == InvestigationStatus.OPEN and investigation.opened_at is None:
-        investigation.opened_at = now
-    investigation.version += 1
-    investigation.updated_at = now
-    await session.flush()
+        values["opened_at"] = datetime.now(tz=UTC)
+    await _atomic_versioned_update(
+        session,
+        investigation_id=investigation.id,
+        expected_version=investigation.version,
+        values=values,
+    )
     await _record_event(
         session,
         investigation_id=investigation.id,
@@ -459,7 +549,7 @@ async def change_investigation_status(
         event_type=InvestigationEventType.STATUS_CHANGED,
         metadata={"from_status": previous_status, "to_status": target_status.value},
     )
-    return investigation
+    return await _reload_investigation(session, investigation.id)
 
 
 async def close_investigation(
@@ -467,6 +557,8 @@ async def close_investigation(
     investigation_id: str,
     actor: User,
     closure_reason: str,
+    *,
+    expected_version: int | None = None,
 ) -> Investigation:
     """Close an investigation with a mandatory closure reason and timestamp."""
     investigation = await get_investigation_or_raise(session, investigation_id, actor)
@@ -474,6 +566,22 @@ async def close_investigation(
         actor.role, Permission.INVESTIGATIONS_CLOSE
     ) or not can_view_investigation(actor, investigation):
         raise InvestigationForbiddenError("Insufficient permissions to close this investigation.")
+    if expected_version is not None and expected_version != investigation.version:
+        raise InvestigationConflictError(
+            "Investigation was modified by another request. Refresh and try again."
+        )
+    cleaned_reason = closure_reason.strip()
+    if len(cleaned_reason) < 5:
+        raise InvestigationError(
+            "Closure reason must contain at least 5 non-whitespace characters."
+        )
+    if expected_version is not None and expected_version != investigation.version:
+        raise InvestigationConflictError(
+            "Investigation was modified by another request. Refresh and try again."
+        )
+    cleaned_reason = closure_reason.strip()
+    if len(cleaned_reason) < 5:
+        raise InvestigationError("Closure reason must contain at least 5 non-whitespace characters.")
     if not can_transition(investigation.status, InvestigationStatus.CLOSED):
         raise InvestigationConflictError(
             f"Cannot close investigation from status {investigation.status}."
@@ -481,12 +589,16 @@ async def close_investigation(
 
     previous_status = investigation.status
     now = datetime.now(tz=UTC)
-    investigation.status = InvestigationStatus.CLOSED.value
-    investigation.closed_at = now
-    investigation.closure_reason = closure_reason.strip()
-    investigation.version += 1
-    investigation.updated_at = now
-    await session.flush()
+    await _atomic_versioned_update(
+        session,
+        investigation_id=investigation.id,
+        expected_version=investigation.version,
+        values={
+            "status": InvestigationStatus.CLOSED.value,
+            "closed_at": now,
+            "closure_reason": cleaned_reason,
+        },
+    )
     await _record_event(
         session,
         investigation_id=investigation.id,
@@ -495,31 +607,40 @@ async def close_investigation(
         metadata={
             "from_status": previous_status,
             "to_status": InvestigationStatus.CLOSED.value,
-            "closure_reason": investigation.closure_reason,
+            "closure_reason": cleaned_reason,
         },
     )
-    return investigation
+    return await _reload_investigation(session, investigation.id)
 
 
 async def reopen_investigation(
     session: AsyncSession,
     investigation_id: str,
     actor: User,
+    *,
+    expected_version: int | None = None,
 ) -> Investigation:
     """Reopen a closed investigation (ADMIN / investigations:reopen only)."""
     investigation = await get_investigation_or_raise(session, investigation_id, actor)
     if not has_permission(actor.role, Permission.INVESTIGATIONS_REOPEN):
         raise InvestigationForbiddenError("Only administrators can reopen closed investigations.")
+    if expected_version is not None and expected_version != investigation.version:
+        raise InvestigationConflictError(
+            "Investigation was modified by another request. Refresh and try again."
+        )
     if investigation.status != InvestigationStatus.CLOSED.value:
         raise InvestigationConflictError("Only CLOSED investigations can be reopened.")
 
-    now = datetime.now(tz=UTC)
-    investigation.status = InvestigationStatus.UNDER_INVESTIGATION.value
-    investigation.closed_at = None
-    investigation.closure_reason = None
-    investigation.version += 1
-    investigation.updated_at = now
-    await session.flush()
+    await _atomic_versioned_update(
+        session,
+        investigation_id=investigation.id,
+        expected_version=investigation.version,
+        values={
+            "status": InvestigationStatus.UNDER_INVESTIGATION.value,
+            "closed_at": None,
+            "closure_reason": None,
+        },
+    )
     await _record_event(
         session,
         investigation_id=investigation.id,
@@ -530,7 +651,7 @@ async def reopen_investigation(
             "to_status": InvestigationStatus.UNDER_INVESTIGATION.value,
         },
     )
-    return investigation
+    return await _reload_investigation(session, investigation.id)
 
 
 async def list_audit_events(

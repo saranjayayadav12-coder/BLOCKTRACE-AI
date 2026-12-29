@@ -274,6 +274,7 @@ export async function updateInvestigation(
 export async function assignInvestigation(
   id: string,
   assignedToId: string | null,
+  version?: number,
 ): Promise<InvestigationDetail> {
   return requestJson<InvestigationDetail>(
     `/api/v1/investigations/${encodeURIComponent(id)}/assign`,
@@ -281,7 +282,7 @@ export async function assignInvestigation(
       method: "POST",
       headers: buildCsrfHeaders(true),
       credentials: "include",
-      body: JSON.stringify({ assigned_to_id: assignedToId }),
+      body: JSON.stringify({ assigned_to_id: assignedToId, version }),
     },
     "Failed to update assignment.",
   );
@@ -290,6 +291,7 @@ export async function assignInvestigation(
 export async function changeInvestigationStatus(
   id: string,
   status: InvestigationStatus,
+  version?: number,
 ): Promise<InvestigationDetail> {
   return requestJson<InvestigationDetail>(
     `/api/v1/investigations/${encodeURIComponent(id)}/status`,
@@ -297,7 +299,7 @@ export async function changeInvestigationStatus(
       method: "POST",
       headers: buildCsrfHeaders(true),
       credentials: "include",
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, version }),
     },
     "Failed to update status.",
   );
@@ -306,6 +308,7 @@ export async function changeInvestigationStatus(
 export async function closeInvestigation(
   id: string,
   closureReason: string,
+  version?: number,
 ): Promise<InvestigationDetail> {
   return requestJson<InvestigationDetail>(
     `/api/v1/investigations/${encodeURIComponent(id)}/close`,
@@ -313,19 +316,23 @@ export async function closeInvestigation(
       method: "POST",
       headers: buildCsrfHeaders(true),
       credentials: "include",
-      body: JSON.stringify({ closure_reason: closureReason }),
+      body: JSON.stringify({ closure_reason: closureReason, version }),
     },
     "Failed to close investigation.",
   );
 }
 
-export async function reopenInvestigation(id: string): Promise<InvestigationDetail> {
+export async function reopenInvestigation(
+  id: string,
+  version?: number,
+): Promise<InvestigationDetail> {
   return requestJson<InvestigationDetail>(
     `/api/v1/investigations/${encodeURIComponent(id)}/reopen`,
     {
       method: "POST",
-      headers: buildCsrfHeaders(false),
+      headers: buildCsrfHeaders(true),
       credentials: "include",
+      body: JSON.stringify({ version }),
     },
     "Failed to reopen investigation.",
   );

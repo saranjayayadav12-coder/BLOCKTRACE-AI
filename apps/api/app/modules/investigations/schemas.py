@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 class CreateInvestigationRequest(BaseModel):
     """Create a new financial-crime investigation."""
 
+    model_config = ConfigDict(extra="forbid")
+
     title: str = Field(min_length=3, max_length=200)
     description: str = Field(min_length=5, max_length=10000)
     category: str = Field(min_length=2, max_length=80)
@@ -46,6 +48,8 @@ class CreateInvestigationRequest(BaseModel):
 class UpdateInvestigationRequest(BaseModel):
     """Update editable investigation metadata (status changes use dedicated routes)."""
 
+    model_config = ConfigDict(extra="forbid")
+
     version: int | None = Field(default=None, ge=1)
     title: str | None = Field(default=None, min_length=3, max_length=200)
     description: str | None = Field(default=None, min_length=5, max_length=10000)
@@ -74,19 +78,44 @@ class UpdateInvestigationRequest(BaseModel):
 class AssignInvestigationRequest(BaseModel):
     """Assign or unassign an eligible investigator."""
 
+    model_config = ConfigDict(extra="forbid")
+
     assigned_to_id: str | None = Field(default=None, min_length=1, max_length=36)
+    version: int | None = Field(default=None, ge=1)
 
 
 class ChangeStatusRequest(BaseModel):
     """Transition an investigation to a permitted lifecycle status."""
 
+    model_config = ConfigDict(extra="forbid")
+
     status: InvestigationStatus
+    version: int | None = Field(default=None, ge=1)
 
 
 class CloseInvestigationRequest(BaseModel):
     """Close an investigation with an explicit reason."""
 
+    model_config = ConfigDict(extra="forbid")
+
     closure_reason: str = Field(min_length=5, max_length=2000)
+    version: int | None = Field(default=None, ge=1)
+
+    @field_validator("closure_reason")
+    @classmethod
+    def validate_non_blank_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 5:
+            raise ValueError("Closure reason must contain at least 5 non-whitespace characters.")
+        return cleaned
+
+
+class ReopenInvestigationRequest(BaseModel):
+    """Optional optimistic-lock payload for reopening a closed investigation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int | None = Field(default=None, ge=1)
 
 
 class UserSummary(BaseModel):

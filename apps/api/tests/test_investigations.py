@@ -290,3 +290,130 @@ async def test_investigation_end_to_end_lifecycle_rbac_idor_and_audit() -> None:
         assert client.get("/api/v1/investigations/does-not-exist").status_code == 404
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_atomic_cas_conflict_rollback_and_extra_forbid() -> None:
+    from apps.api.app.modules.auth.models import AccountStatus
+    from apps.api.app.modules.investigations.models import InvestigationAuditEvent
+    from apps.api.app.modules.investigations.schemas import (
+        CreateInvestigationRequest,
+        UpdateInvestigationRequest,
+    )
+    from apps.api.app.modules.investigations.service import (
+        InvalidAssigneeError,
+        InvestigationConflictError,
+        assign_investigation,
+        create_investigation,
+        update_investigation,
+    )
+    from pydantic import ValidationError
+    from sqlalchemy import select
+
+    # 1. Mass-assignment protection (extra="forbid")
+    with pytest.raises(ValidationError):
+        CreateInvestigationRequest(
+            title="Attempt Override",
+            description="Trying to inject created_by_id.",
+            category="Fraud",
+            created_by_id="spoofed-id",  # type: ignore[call-arg]
+        )
+    with pytest.raises(ValidationError):
+        UpdateInvestigationRequest(
+            title="Attempt Status Bypass",
+            status="CLOSED",  # type: ignore[call-arg]
+        )
+
+    # 2. Separate-session concurrent optimistic locking & rollback on audit failure
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async with factory() as seed:
+        admin = await create_user(
+            seed,
+            email="lead@bt.example",
+            display_name="Lead Admin",
+            password="AdminStrongPassword!123",
+            role=UserRole.ADMIN,
+        )
+        locked = await create_user(
+            seed,
+            email="locked@bt.example",
+            display_name="Locked User",
+            password="LockedStrongPassword!123",
+            role=UserRole.INVESTIGATOR,
+        )
+        locked.status = AccountStatus.LOCKED.value
+        inv = await create_investigation(
+            seed,
+            admin,
+            CreateInvestigationRequest(
+                title="Concurrency Test Case",
+                description="Testing atomic CAS across separate sessions.",
+                category="Fraud",
+                open_immediately=True,
+            ),
+        )
+        inv_id = inv.id
+        await seed.commit()
+
+    # Locked user cannot receive assignments
+    async with factory() as s_lock:
+        with pytest.raises(InvalidAssigneeError):
+            await assign_investigation(s_lock, inv_id, admin, locked.id)
+
+    # Session A commits v1 -> v2; Session B attempts stale v1 -> 409 Conflict
+    async with factory() as s_a:
+        await update_investigation(
+            s_a,
+            inv_id,
+            admin,
+            UpdateInvestigationRequest(version=1, title="Session A Wins"),
+        )
+        await s_a.commit()
+
+    async with factory() as s_b:
+        with pytest.raises(InvestigationConflictError):
+            await update_investigation(
+                s_b,
+                inv_id,
+                admin,
+                UpdateInvestigationRequest(version=1, title="Session B Stale"),
+            )
+        await s_b.rollback()
+
+    # If audit persistence fails, the business mutation rolls back completely
+    async with factory() as s_fail:
+        with (
+            patch(
+                "apps.api.app.modules.investigations.service._record_event",
+                side_effect=RuntimeError("simulated audit failure"),
+            ),
+            pytest.raises(RuntimeError, match="simulated audit failure"),
+        ):
+            await update_investigation(
+                s_fail,
+                inv_id,
+                admin,
+                UpdateInvestigationRequest(version=2, title="Should Roll Back"),
+            )
+        await s_fail.rollback()
+
+    # Verify only the initial CREATED + Session A UPDATED events exist
+    async with factory() as s_verify:
+        events = (
+            (
+                await s_verify.execute(
+                    select(InvestigationAuditEvent).where(
+                        InvestigationAuditEvent.investigation_id == inv_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(events) == 2
+
+    await engine.dispose()
