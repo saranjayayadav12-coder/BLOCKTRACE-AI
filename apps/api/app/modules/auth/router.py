@@ -3,7 +3,7 @@
 import logging
 
 from apps.api.app.core.config import get_settings
-from apps.api.app.core.rate_limit import login_rate_limiter
+from apps.api.app.core.rate_limit import RateLimitUnavailableError, login_rate_limiter
 from apps.api.app.db.session import get_db_session
 from apps.api.app.modules.auth.dependencies import (
     AuthContext,
@@ -55,11 +55,18 @@ async def login(
     ip_addr = _client_ip(request)
     rate_key = f"{ip_addr}:{normalize_email(payload.email)}"
 
-    if login_rate_limiter.is_limited(
-        rate_key,
-        max_attempts=settings.login_rate_limit_attempts,
-        window_seconds=settings.login_rate_limit_window_seconds,
-    ):
+    try:
+        limited = await login_rate_limiter.is_limited_async(
+            rate_key,
+            max_attempts=settings.login_rate_limit_attempts,
+            window_seconds=settings.login_rate_limit_window_seconds,
+        )
+    except RateLimitUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    if limited:
         logger.warning("auth_login=rate_limited ip=%s", ip_addr)
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -69,14 +76,16 @@ async def login(
     try:
         user = await authenticate_user(db, payload.email, payload.password)
     except AuthenticationError as exc:
-        login_rate_limiter.record_failure(rate_key, settings.login_rate_limit_window_seconds)
+        await login_rate_limiter.record_failure_async(
+            rate_key, settings.login_rate_limit_window_seconds
+        )
         logger.info("auth_login=failed ip=%s", ip_addr)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
         ) from exc
 
-    login_rate_limiter.clear(rate_key)
+    await login_rate_limiter.clear_async(rate_key)
     previous_token = request.cookies.get(settings.session_cookie_name)
     _, raw_session_token, raw_csrf_token = await create_session(
         db,

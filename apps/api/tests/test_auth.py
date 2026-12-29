@@ -7,7 +7,7 @@ and RBAC, but does NOT replace live PostgreSQL migration/integration testing.
 
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -385,3 +385,85 @@ async def test_concurrent_sessions_revoke_all_and_disable_user(
     assert revoked_count == 2
     assert (await resolve_session(db_session, token_a)) is None
     assert (await resolve_session(db_session, token_b)) is None
+
+
+@pytest.mark.asyncio
+async def test_redis_backed_rate_limiter_and_fallback() -> None:
+    from apps.api.app.core.rate_limit import LoginRateLimiter
+    from apps.api.app.core.redis import redis_manager
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    limiter = LoginRateLimiter()
+
+    # Mocked Redis pipeline returning count=5 (at limit)
+    fake_pipe = MagicMock()
+    fake_pipe.__aenter__ = AsyncMock(return_value=fake_pipe)
+    fake_pipe.__aexit__ = AsyncMock(return_value=False)
+    fake_pipe.zremrangebyscore = MagicMock()
+    fake_pipe.zcard = MagicMock()
+    fake_pipe.zadd = MagicMock()
+    fake_pipe.expire = MagicMock()
+    fake_pipe.execute = AsyncMock(return_value=[0, 5])
+
+    fake_redis = MagicMock()
+    fake_redis.pipeline = MagicMock(return_value=fake_pipe)
+    fake_redis.delete = AsyncMock()
+
+    with (
+        patch.object(redis_manager, "_enabled", True),
+        patch.object(redis_manager, "_client", fake_redis),
+    ):
+        assert await limiter.is_limited_async("127.0.0.1:a@b.com", 5, 300) is True
+        await limiter.record_failure_async("127.0.0.1:a@b.com", 300)
+        await limiter.clear_async("127.0.0.1:a@b.com")
+        fake_redis.delete.assert_awaited_once()
+
+        # When Redis fails in non-production, falls back safely to in-memory window
+        fake_pipe.execute = AsyncMock(side_effect=RedisConnectionError("down"))
+        assert await limiter.is_limited_async("127.0.0.1:x@y.com", 2, 300) is False
+        await limiter.record_failure_async("127.0.0.1:x@y.com", 300)
+        await limiter.record_failure_async("127.0.0.1:x@y.com", 300)
+        assert await limiter.is_limited_async("127.0.0.1:x@y.com", 2, 300) is True
+
+
+@pytest.mark.asyncio
+async def test_redis_rate_limiter_fails_closed_in_production() -> None:
+    from apps.api.app.core.config import get_settings
+    from apps.api.app.core.rate_limit import LoginRateLimiter, RateLimitUnavailableError
+    from apps.api.app.core.redis import redis_manager
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    limiter = LoginRateLimiter()
+    fake_pipe = MagicMock()
+    fake_pipe.__aenter__ = AsyncMock(return_value=fake_pipe)
+    fake_pipe.__aexit__ = AsyncMock(return_value=False)
+    fake_pipe.zremrangebyscore = MagicMock()
+    fake_pipe.zcard = MagicMock()
+    fake_pipe.zadd = MagicMock()
+    fake_pipe.expire = MagicMock()
+    fake_pipe.execute = AsyncMock(side_effect=RedisConnectionError("down"))
+
+    fake_redis = MagicMock()
+    fake_redis.pipeline = MagicMock(return_value=fake_pipe)
+
+    prod_settings = get_settings().model_copy(update={"app_env": "production"})
+    with (
+        patch("apps.api.app.core.rate_limit.get_settings", return_value=prod_settings),
+        patch.object(redis_manager, "_enabled", True),
+        patch.object(redis_manager, "_client", fake_redis),
+    ):
+        with pytest.raises(RateLimitUnavailableError):
+            await limiter.is_limited_async("127.0.0.1:p@b.com", 5, 300)
+        with pytest.raises(RateLimitUnavailableError):
+            await limiter.record_failure_async("127.0.0.1:p@b.com", 300)
+
+    # Also fails closed if REDIS_ENABLED=true but client is uninitialized in production
+    with (
+        patch("apps.api.app.core.rate_limit.get_settings", return_value=prod_settings),
+        patch.object(redis_manager, "_enabled", True),
+        patch.object(redis_manager, "_client", None),
+    ):
+        with pytest.raises(RateLimitUnavailableError):
+            await limiter.is_limited_async("127.0.0.1:u@b.com", 5, 300)
+        with pytest.raises(RateLimitUnavailableError):
+            await limiter.record_failure_async("127.0.0.1:u@b.com", 300)

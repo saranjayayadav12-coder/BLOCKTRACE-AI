@@ -50,6 +50,7 @@ class RedisManager:
             settings.redis_url.get_secret_value(),
             socket_connect_timeout=settings.redis_connect_timeout,
             socket_timeout=settings.redis_connect_timeout,
+            health_check_interval=30,
             decode_responses=True,
         )
         logger.info("redis_init=ok")

@@ -229,12 +229,11 @@ def test_storage_bucket_and_object_operations_mocked() -> None:
     assert client.ensure_bucket() is True
     fake_s3.create_bucket.assert_called_once_with(
         Bucket="blocktrace-evidence",
-        ACL="private",
     )
 
     client.upload_bytes("cases/1/report.txt", b"evidence-bytes", "text/plain")
     fake_s3.put_object.assert_called_once()
-    assert fake_s3.put_object.call_args.kwargs["ACL"] == "private"
+    assert fake_s3.put_object.call_args.kwargs["Bucket"] == "blocktrace-evidence"
 
     assert client.download_bytes("cases/1/report.txt") == b"evidence-bytes"
     assert client.object_exists("cases/1/report.txt") is True

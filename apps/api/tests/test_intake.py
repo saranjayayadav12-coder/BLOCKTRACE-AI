@@ -44,11 +44,38 @@ def _test_settings() -> Settings:
 
 
 def test_network_specific_wallet_and_tx_validation() -> None:
-    norm, st = validate_wallet_address(
-        ChainNetwork.ETHEREUM, "0xAbC1234567890123456789012345678901234567"
+    from apps.api.app.modules.intake.validation import keccak256
+
+    # Canonical Keccak-256("") digest (differs from FIPS-202 SHA3-256)
+    assert keccak256(b"").hex() == (
+        "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
     )
-    assert st == IdentifierVerificationStatus.FORMAT_VALID
-    assert norm == "0xabc1234567890123456789012345678901234567"
+
+    # Official Ethereum EIP-55 mixed-case checksum vectors
+    for valid_eip55 in [
+        "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+        "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359",
+        "0x52908400098527886E0F7030069857D2E4169EE7",
+    ]:
+        norm, st = validate_wallet_address(ChainNetwork.ETHEREUM, valid_eip55)
+        assert st == IdentifierVerificationStatus.FORMAT_VALID
+        assert norm == valid_eip55.lower()
+
+    # Corrupted mixed-case EIP-55 checksum must fail
+    _, bad_eip55 = validate_wallet_address(
+        ChainNetwork.ETHEREUM, "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD"
+    )
+    assert bad_eip55 == IdentifierVerificationStatus.FORMAT_INVALID
+
+    # All-lowercase and all-uppercase EVM addresses remain valid per EIP-55
+    _, lower_ok = validate_wallet_address(
+        ChainNetwork.ETHEREUM, "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+    )
+    assert lower_ok == IdentifierVerificationStatus.FORMAT_VALID
+    _, upper_ok = validate_wallet_address(
+        ChainNetwork.ETHEREUM, "0x5AAEB6053F3E94C9B9A09F33669435E7EF1BEAED"
+    )
+    assert upper_ok == IdentifierVerificationStatus.FORMAT_VALID
 
     # EVM address rejected on Bitcoin
     _, btc_bad = validate_wallet_address(
@@ -198,8 +225,8 @@ async def test_intake_lifecycle_pii_redaction_idor_and_evidence() -> None:
         assert list_res.status_code == 200
         assert "contact_email" not in list_res.json()["items"][0]
 
-        # Add wallet preserving original mixed-case input
-        mixed_addr = "0xAbC1234567890123456789012345678901234567"
+        # Add wallet preserving original mixed-case EIP-55 checksummed input
+        mixed_addr = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
         w_res = client.post(
             f"/api/v1/intakes/{intake_id}/wallets",
             headers=headers,
@@ -380,6 +407,10 @@ async def test_evidence_dedup_compensating_cleanup_and_download_tamper_detection
         )
         await s1.commit()
         att_id = att.id
+        # Digest is strictly SHA-256 of original bytes (64 hex chars), never an S3 MD5 ETag.
+        assert att.sha256_digest == hashlib.sha256(png_bytes).hexdigest()
+        assert len(att.sha256_digest) == 64
+        assert att.sha256_digest != hashlib.md5(png_bytes, usedforsecurity=False).hexdigest()
 
     async with factory() as s_dup:
         with pytest.raises(IntakeConflictError, match="already attached"):

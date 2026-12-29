@@ -4,9 +4,10 @@ IMPORTANT:
 - Format and checksum validation NEVER prove an address exists on-chain,
   belongs to an exchange, or participated in a transaction.
 - Original reported strings are always preserved verbatim.
-- EVM EIP-55 mixed-case checksum requires Keccak-256 (not SHA3-256 in Python
-  stdlib). We validate 20-byte hex structure strictly and honestly document that
-  full EIP-55 checksum verification is not yet enabled without a Keccak dep.
+- EVM addresses are validated for 20-byte hex structure AND strict EIP-55
+  mixed-case Keccak-256 checksum (all-lowercase and all-uppercase remain valid
+  per EIP-55). Uses pure-Python Keccak-256 (`0x01` padding, NOT FIPS-202
+  SHA3-256 `0x06` padding) — zero external crypto dependencies.
 - Bitcoin mainnet addresses are validated with real Base58Check double-SHA-256
   checksums (P2PKH `1...`, P2SH `3...`) and real BIP-173 Bech32 (v0) /
   BIP-350 Bech32m (v1+ Taproot) polymod checksums (`bc1...`).
@@ -44,6 +45,127 @@ ALLOWED_EVIDENCE_EXTENSIONS: dict[str, set[str]] = {
 }
 
 MAX_EVIDENCE_BYTES_DEFAULT = 10 * 1024 * 1024  # 10 MiB
+
+
+_KECCAK_ROUND_CONSTANTS = (
+    0x0000000000000001,
+    0x0000000000008082,
+    0x800000000000808A,
+    0x8000000080008000,
+    0x000000000000808B,
+    0x0000000080000001,
+    0x8000000080008081,
+    0x8000000000008009,
+    0x000000000000008A,
+    0x0000000000000088,
+    0x0000000080008009,
+    0x000000008000000A,
+    0x000000008000808B,
+    0x800000000000008B,
+    0x8000000000008089,
+    0x8000000000008003,
+    0x8000000000008002,
+    0x8000000000000080,
+    0x000000000000800A,
+    0x800000008000000A,
+    0x8000000080008081,
+    0x8000000000008080,
+    0x0000000080000001,
+    0x8000000080008008,
+)
+_KECCAK_RHO = (
+    0,
+    1,
+    62,
+    28,
+    27,
+    36,
+    44,
+    6,
+    55,
+    20,
+    3,
+    10,
+    43,
+    25,
+    39,
+    41,
+    45,
+    15,
+    21,
+    8,
+    18,
+    2,
+    61,
+    56,
+    14,
+)
+_MASK64 = (1 << 64) - 1
+
+
+def _rotl64(x: int, n: int) -> int:
+    return ((x << n) | (x >> (64 - n))) & _MASK64
+
+
+def _keccak_f1600(state: list[int]) -> None:
+    for rc in _KECCAK_ROUND_CONSTANTS:
+        # Theta
+        c = [
+            state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20]
+            for x in range(5)
+        ]
+        d = [c[(x - 1) % 5] ^ _rotl64(c[(x + 1) % 5], 1) for x in range(5)]
+        for i in range(25):
+            state[i] ^= d[i % 5]
+        # Rho & Pi
+        b = [0] * 25
+        for x in range(5):
+            for y in range(5):
+                idx = x + 5 * y
+                b[y + 5 * ((2 * x + 3 * y) % 5)] = _rotl64(state[idx], _KECCAK_RHO[idx])
+        # Chi
+        for y in range(5):
+            row = 5 * y
+            for x in range(5):
+                state[row + x] = b[row + x] ^ ((~b[row + ((x + 1) % 5)]) & b[row + ((x + 2) % 5)])
+        # Iota
+        state[0] ^= rc
+
+
+def keccak256(data: bytes) -> bytes:
+    """Compute Ethereum Keccak-256 (original 0x01 padding, NOT FIPS-202 SHA3-256)."""
+    rate = 136  # 1088 bits for Keccak-256
+    padded = bytearray(data)
+    padded.append(0x01)
+    while len(padded) % rate != 0:
+        padded.append(0x00)
+    padded[-1] |= 0x80
+
+    state = [0] * 25
+    for offset in range(0, len(padded), rate):
+        block = padded[offset : offset + rate]
+        for i in range(rate // 8):
+            state[i] ^= int.from_bytes(block[i * 8 : (i + 1) * 8], "little")
+        _keccak_f1600(state)
+
+    out = bytearray()
+    for i in range(4):
+        out.extend(state[i].to_bytes(8, "little"))
+    return bytes(out)
+
+
+def is_valid_eip55_address(address: str) -> bool:
+    """Return True if address is valid 20-byte EVM hex satisfying EIP-55."""
+    if not _EVM_ADDRESS_RE.match(address):
+        return False
+    hex_body = address[2:]
+    if hex_body == hex_body.lower() or hex_body == hex_body.upper():
+        return True
+    digest_hex = keccak256(hex_body.lower().encode("ascii")).hex()
+    expected = "".join(
+        ch.upper() if int(digest_hex[i], 16) >= 8 else ch.lower() for i, ch in enumerate(hex_body)
+    )
+    return hex_body == expected
 
 
 def _base58check_valid(address: str) -> bool:
@@ -126,7 +248,7 @@ def validate_wallet_address(
     model = CHAIN_MODELS[network]
 
     if model == ChainModel.EVM_ACCOUNT:
-        if _EVM_ADDRESS_RE.match(cleaned):
+        if is_valid_eip55_address(cleaned):
             return cleaned.lower(), IdentifierVerificationStatus.FORMAT_VALID
         return None, IdentifierVerificationStatus.FORMAT_INVALID
 

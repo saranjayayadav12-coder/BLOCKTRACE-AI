@@ -72,6 +72,7 @@ class S3StorageClient:
             use_ssl=config.secure,
             config=BotoConfig(
                 signature_version="s3v4",
+                s3={"addressing_style": "path"},
                 connect_timeout=5,
                 read_timeout=15,
                 retries={"max_attempts": 2, "mode": "standard"},
@@ -108,7 +109,6 @@ class S3StorageClient:
         try:
             create_kwargs: dict[str, Any] = {
                 "Bucket": self._config.bucket,
-                "ACL": "private",
             }
             if self._config.region and self._config.region != "us-east-1":
                 create_kwargs["CreateBucketConfiguration"] = {
@@ -139,7 +139,6 @@ class S3StorageClient:
                 Key=key,
                 Body=data,
                 ContentType=content_type,
-                ACL="private",
             )
         except (ClientError, BotoCoreError, OSError) as exc:
             logger.warning("storage_upload=failed error_type=%s", type(exc).__name__)
