@@ -2,6 +2,15 @@ import type {
   ApiHealthResponse,
   ApiReadinessResponse,
   AuthSessionResponse,
+  CreateInvestigationPayload,
+  InvestigationAuditEvent,
+  InvestigationDetail,
+  InvestigationListResponse,
+  InvestigationPriority,
+  InvestigationSeverity,
+  InvestigationStatus,
+  UpdateInvestigationPayload,
+  UserSummary,
 } from "@blocktrace/shared-types";
 
 const API_BASE_URL =
@@ -167,4 +176,185 @@ export async function logoutRequest(csrfToken?: string | null): Promise<void> {
     const detail = await extractErrorDetail(response, "Sign out failed.");
     throw new ApiRequestError(detail, response.status);
   }
+}
+
+function buildCsrfHeaders(withJson = false): Record<string, string> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (withJson) {
+    headers["Content-Type"] = "application/json";
+  }
+  const token = readCookie(CSRF_COOKIE_NAME);
+  if (token) {
+    headers[CSRF_HEADER_NAME] = token;
+  }
+  return headers;
+}
+
+export interface InvestigationQueryParams {
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  status?: InvestigationStatus | "";
+  severity?: InvestigationSeverity | "";
+  priority?: InvestigationPriority | "";
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+}
+
+export async function listInvestigations(
+  params: InvestigationQueryParams = {},
+): Promise<InvestigationListResponse> {
+  const query = new URLSearchParams();
+  if (params.page) query.set("page", String(params.page));
+  if (params.pageSize) query.set("page_size", String(params.pageSize));
+  if (params.search?.trim()) query.set("search", params.search.trim());
+  if (params.status) query.set("status", params.status);
+  if (params.severity) query.set("severity", params.severity);
+  if (params.priority) query.set("priority", params.priority);
+  if (params.sortBy) query.set("sort_by", params.sortBy);
+  if (params.sortDir) query.set("sort_dir", params.sortDir);
+
+  const qs = query.toString();
+  return requestJson<InvestigationListResponse>(
+    `/api/v1/investigations${qs ? `?${qs}` : ""}`,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to load investigations.",
+  );
+}
+
+export async function fetchInvestigation(id: string): Promise<InvestigationDetail> {
+  return requestJson<InvestigationDetail>(
+    `/api/v1/investigations/${encodeURIComponent(id)}`,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to load investigation.",
+  );
+}
+
+export async function createInvestigation(
+  payload: CreateInvestigationPayload,
+): Promise<InvestigationDetail> {
+  return requestJson<InvestigationDetail>(
+    "/api/v1/investigations",
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify(payload),
+    },
+    "Failed to create investigation.",
+  );
+}
+
+export async function updateInvestigation(
+  id: string,
+  payload: UpdateInvestigationPayload,
+): Promise<InvestigationDetail> {
+  return requestJson<InvestigationDetail>(
+    `/api/v1/investigations/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify(payload),
+    },
+    "Failed to update investigation.",
+  );
+}
+
+export async function assignInvestigation(
+  id: string,
+  assignedToId: string | null,
+): Promise<InvestigationDetail> {
+  return requestJson<InvestigationDetail>(
+    `/api/v1/investigations/${encodeURIComponent(id)}/assign`,
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify({ assigned_to_id: assignedToId }),
+    },
+    "Failed to update assignment.",
+  );
+}
+
+export async function changeInvestigationStatus(
+  id: string,
+  status: InvestigationStatus,
+): Promise<InvestigationDetail> {
+  return requestJson<InvestigationDetail>(
+    `/api/v1/investigations/${encodeURIComponent(id)}/status`,
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify({ status }),
+    },
+    "Failed to update status.",
+  );
+}
+
+export async function closeInvestigation(
+  id: string,
+  closureReason: string,
+): Promise<InvestigationDetail> {
+  return requestJson<InvestigationDetail>(
+    `/api/v1/investigations/${encodeURIComponent(id)}/close`,
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify({ closure_reason: closureReason }),
+    },
+    "Failed to close investigation.",
+  );
+}
+
+export async function reopenInvestigation(id: string): Promise<InvestigationDetail> {
+  return requestJson<InvestigationDetail>(
+    `/api/v1/investigations/${encodeURIComponent(id)}/reopen`,
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(false),
+      credentials: "include",
+    },
+    "Failed to reopen investigation.",
+  );
+}
+
+export async function fetchInvestigationAudit(
+  id: string,
+): Promise<InvestigationAuditEvent[]> {
+  return requestJson<InvestigationAuditEvent[]>(
+    `/api/v1/investigations/${encodeURIComponent(id)}/audit`,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to load audit history.",
+  );
+}
+
+export async function fetchAssignableUsers(): Promise<UserSummary[]> {
+  return requestJson<UserSummary[]>(
+    "/api/v1/investigations/assignable-users",
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to load assignable users.",
+  );
 }

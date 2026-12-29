@@ -10,6 +10,7 @@ from apps.api.app.core.logging import configure_logging
 from apps.api.app.core.redis import redis_manager
 from apps.api.app.db.session import db_manager
 from apps.api.app.modules.auth.router import router as auth_router
+from apps.api.app.modules.investigations.router import router as investigations_router
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -66,6 +67,7 @@ def create_app() -> FastAPI:
 
     application.include_router(health_router)
     application.include_router(auth_router)
+    application.include_router(investigations_router)
     return application
 
 

@@ -17,7 +17,11 @@ class Permission(StrEnum):
     USERS_MANAGE = "users:manage"
     ADMIN_ACCESS = "admin:access"
     INVESTIGATIONS_READ = "investigations:read"
+    INVESTIGATIONS_READ_ALL = "investigations:read_all"
     INVESTIGATIONS_WRITE = "investigations:write"
+    INVESTIGATIONS_ASSIGN = "investigations:assign"
+    INVESTIGATIONS_CLOSE = "investigations:close"
+    INVESTIGATIONS_REOPEN = "investigations:reopen"
     INTELLIGENCE_READ = "intelligence:read"
     INTELLIGENCE_ANALYZE = "intelligence:analyze"
     EVIDENCE_READ = "evidence:read"
@@ -32,6 +36,7 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[Permission]] = {
         {
             Permission.INVESTIGATIONS_READ,
             Permission.INVESTIGATIONS_WRITE,
+            Permission.INVESTIGATIONS_CLOSE,
             Permission.INTELLIGENCE_READ,
             Permission.INTELLIGENCE_ANALYZE,
             Permission.EVIDENCE_READ,
