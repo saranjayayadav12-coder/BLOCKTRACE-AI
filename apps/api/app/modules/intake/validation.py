@@ -1,11 +1,18 @@
 """Network-specific cryptocurrency identifier & evidence file validation.
 
 IMPORTANT:
-- Format validation NEVER proves a wallet belongs to an exchange or that a
-  transaction exists on-chain.
+- Format and checksum validation NEVER prove an address exists on-chain,
+  belongs to an exchange, or participated in a transaction.
 - Original reported strings are always preserved verbatim.
+- EVM EIP-55 mixed-case checksum requires Keccak-256 (not SHA3-256 in Python
+  stdlib). We validate 20-byte hex structure strictly and honestly document that
+  full EIP-55 checksum verification is not yet enabled without a Keccak dep.
+- Bitcoin mainnet addresses are validated with real Base58Check double-SHA-256
+  checksums (P2PKH `1...`, P2SH `3...`) and real BIP-173 Bech32 (v0) /
+  BIP-350 Bech32m (v1+ Taproot) polymod checksums (`bc1...`).
 """
 
+import hashlib
 import re
 from pathlib import PurePath
 
@@ -14,9 +21,15 @@ from apps.api.app.modules.intake.lifecycle import IdentifierVerificationStatus
 
 _EVM_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _EVM_TX_HASH_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
-_BTC_BASE58_RE = re.compile(r"^[13][a-km-zA-HJ-NP-Z1-9]{25,34}$")
-_BTC_BECH32_RE = re.compile(r"^bc1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{11,71}$", re.IGNORECASE)
 _BTC_TX_HASH_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+_BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_BASE58_INDEX = {ch: idx for idx, ch in enumerate(_BASE58_ALPHABET)}
+
+_BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_BECH32_GENERATOR = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+_BECH32_CONST = 1
+_BECH32M_CONST = 0x2BC830A3
 
 # Explicitly disallow HTML, SVG, JS, and executables.
 ALLOWED_EVIDENCE_EXTENSIONS: dict[str, set[str]] = {
@@ -33,11 +46,79 @@ ALLOWED_EVIDENCE_EXTENSIONS: dict[str, set[str]] = {
 MAX_EVIDENCE_BYTES_DEFAULT = 10 * 1024 * 1024  # 10 MiB
 
 
+def _base58check_valid(address: str) -> bool:
+    """Validate Bitcoin Base58Check encoding and double-SHA-256 checksum."""
+    if not address or len(address) < 26 or len(address) > 35:
+        return False
+    num = 0
+    for ch in address:
+        val = _BASE58_INDEX.get(ch)
+        if val is None:
+            return False
+        num = num * 58 + val
+    leading_ones = len(address) - len(address.lstrip("1"))
+    raw = num.to_bytes((num.bit_length() + 7) // 8, "big") if num else b""
+    decoded = (b"\x00" * leading_ones) + raw
+    if len(decoded) != 25:
+        return False
+    payload, checksum = decoded[:-4], decoded[-4:]
+    expected = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    if checksum != expected:
+        return False
+    # Mainnet P2PKH (0x00) or P2SH (0x05)
+    return payload[0] in {0x00, 0x05}
+
+
+def _bech32_polymod(values: list[int]) -> int:
+    chk = 1
+    for value in values:
+        top = chk >> 25
+        chk = ((chk & 0x1FFFFFF) << 5) ^ value
+        for i in range(5):
+            if (top >> i) & 1:
+                chk ^= _BECH32_GENERATOR[i]
+    return chk
+
+
+def _bech32_hrp_expand(hrp: str) -> list[int]:
+    return [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp]
+
+
+def _bech32_valid(address: str) -> bool:
+    """Validate Bitcoin mainnet SegWit address (BIP-173 Bech32 / BIP-350 Bech32m)."""
+    if address.lower() != address and address.upper() != address:
+        return False  # Mixed case forbidden by BIP-173
+    lower = address.lower()
+    if not lower.startswith("bc1") or len(lower) < 14 or len(lower) > 90:
+        return False
+    pos = lower.rfind("1")
+    hrp = lower[:pos]
+    data_part = lower[pos + 1 :]
+    if hrp != "bc" or len(data_part) < 7:
+        return False
+    data: list[int] = []
+    for ch in data_part:
+        idx = _BECH32_CHARSET.find(ch)
+        if idx == -1:
+            return False
+        data.append(idx)
+    witness_version = data[0]
+    if witness_version > 16:
+        return False
+    spec = _bech32_polymod(_bech32_hrp_expand(hrp) + data)
+    if witness_version == 0:
+        if spec != _BECH32_CONST:
+            return False
+        # v0 witness program must be 20 or 32 bytes (32 or 52 5-bit groups + 1 ver + 6 chk)
+        return len(data) - 7 in {32, 52}
+    return spec == _BECH32M_CONST
+
+
 def validate_wallet_address(
     network: ChainNetwork,
     reported_address: str,
 ) -> tuple[str | None, IdentifierVerificationStatus]:
-    """Validate address format for its declared chain model.
+    """Validate address format/checksum for its declared chain model.
 
     Returns `(normalized_address, status)` while caller preserves `reported_address` verbatim.
     """
@@ -50,9 +131,9 @@ def validate_wallet_address(
         return None, IdentifierVerificationStatus.FORMAT_INVALID
 
     if model == ChainModel.BITCOIN_UTXO:
-        if _BTC_BASE58_RE.match(cleaned):
+        if _base58check_valid(cleaned):
             return cleaned, IdentifierVerificationStatus.FORMAT_VALID
-        if _BTC_BECH32_RE.match(cleaned):
+        if _bech32_valid(cleaned):
             return cleaned.lower(), IdentifierVerificationStatus.FORMAT_VALID
         return None, IdentifierVerificationStatus.FORMAT_INVALID
 

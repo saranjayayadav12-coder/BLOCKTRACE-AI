@@ -194,6 +194,15 @@ class S3StorageClient:
             logger.warning("storage_metadata=failed error_type=%s", type(exc).__name__)
             raise StorageError(f"Object metadata retrieval failed ({type(exc).__name__}).") from exc
 
+    def delete_object(self, key: str) -> None:
+        """Delete an object (used for best-effort compensating cleanup on DB failure)."""
+        self._validate_key(key)
+        try:
+            self._client.delete_object(Bucket=self._config.bucket, Key=key)
+        except (ClientError, BotoCoreError, OSError) as exc:
+            logger.warning("storage_delete=failed error_type=%s", type(exc).__name__)
+            raise StorageError(f"Object cleanup failed ({type(exc).__name__}).") from exc
+
     def verify_connection(self) -> tuple[bool, str]:
         """Verify actual storage endpoint & bucket accessibility."""
         try:

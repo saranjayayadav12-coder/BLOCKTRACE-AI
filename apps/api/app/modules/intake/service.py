@@ -11,6 +11,7 @@ Security & privacy invariants:
 """
 
 import hashlib
+import logging
 import math
 import secrets
 from datetime import UTC, datetime
@@ -70,6 +71,8 @@ from apps.api.app.modules.investigations.service import (
 from services.evidence.storage import S3StorageClient, StorageConfig, StorageError
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 
 class IntakeError(Exception):
@@ -658,6 +661,18 @@ async def add_wallet(
         raise IntakeConflictError("Cannot add wallets to a finalized intake submission.")
 
     normalized, v_status = validate_wallet_address(payload.network, payload.reported_address)
+    if normalized is not None:
+        dup_wallet = await session.execute(
+            select(VictimReportedWallet.id).where(
+                VictimReportedWallet.intake_id == intake.id,
+                VictimReportedWallet.network == payload.network.value,
+                VictimReportedWallet.normalized_address == normalized,
+            )
+        )
+        if dup_wallet.scalar_one_or_none() is not None:
+            raise IntakeConflictError(
+                "This wallet address has already been recorded on this intake submission."
+            )
     wallet = VictimReportedWallet(
         intake_id=intake.id,
         network=payload.network.value,
@@ -698,6 +713,18 @@ async def add_transaction(
         raise IntakeConflictError("Cannot add transactions to a finalized intake submission.")
 
     normalized, v_status = validate_transaction_hash(payload.network, payload.reported_tx_hash)
+    if normalized is not None:
+        dup_tx = await session.execute(
+            select(VictimReportedTransaction.id).where(
+                VictimReportedTransaction.intake_id == intake.id,
+                VictimReportedTransaction.network == payload.network.value,
+                VictimReportedTransaction.normalized_tx_hash == normalized,
+            )
+        )
+        if dup_tx.scalar_one_or_none() is not None:
+            raise IntakeConflictError(
+                "This transaction hash has already been recorded on this intake submission."
+            )
     tx = VictimReportedTransaction(
         intake_id=intake.id,
         network=payload.network.value,
@@ -784,6 +811,17 @@ async def upload_evidence(
         raise IntakeError(str(exc)) from exc
 
     digest = hashlib.sha256(data).hexdigest()
+    dup_ev = await session.execute(
+        select(IntakeEvidenceAttachment.id).where(
+            IntakeEvidenceAttachment.intake_id == intake.id,
+            IntakeEvidenceAttachment.sha256_digest == digest,
+        )
+    )
+    if dup_ev.scalar_one_or_none() is not None:
+        raise IntakeConflictError(
+            "An identical evidence file (same SHA-256 digest) is already attached to this intake."
+        )
+
     object_key = f"intake/{intake.id}/{uuid4()}-{digest[:12]}"
     client = storage_client or _build_storage_client()
 
@@ -802,20 +840,28 @@ async def upload_evidence(
         sha256_digest=digest,
         uploaded_by_id=actor.id,
     )
-    session.add(attachment)
-    await session.flush()
+    try:
+        session.add(attachment)
+        await session.flush()
 
-    await _record_event(
-        session,
-        intake_id=intake.id,
-        actor_id=actor.id,
-        event_type=IntakeEventType.EVIDENCE_UPLOADED,
-        metadata={
-            "attachment_id": attachment.id,
-            "size_bytes": attachment.size_bytes,
-            "sha256_digest": attachment.sha256_digest,
-        },
-    )
+        await _record_event(
+            session,
+            intake_id=intake.id,
+            actor_id=actor.id,
+            event_type=IntakeEventType.EVIDENCE_UPLOADED,
+            metadata={
+                "attachment_id": attachment.id,
+                "size_bytes": attachment.size_bytes,
+                "sha256_digest": attachment.sha256_digest,
+            },
+        )
+    except Exception:
+        # Best-effort compensating cleanup to avoid orphaned S3 objects.
+        try:
+            client.delete_object(object_key)
+        except StorageError:
+            logger.warning("storage_compensating_cleanup=failed object_key=%s", object_key)
+        raise
     return attachment
 
 
@@ -842,6 +888,18 @@ async def download_evidence(
         content = client.download_bytes(attachment.object_key)
     except StorageError as exc:
         raise IntakeStorageUnavailableError(str(exc)) from exc
+
+    actual_digest = hashlib.sha256(content).hexdigest()
+    if actual_digest != attachment.sha256_digest:
+        logger.error(
+            "evidence_integrity_mismatch attachment_id=%s expected=%s actual=%s",
+            attachment.id,
+            attachment.sha256_digest,
+            actual_digest,
+        )
+        raise IntakeStorageUnavailableError(
+            "Evidence integrity check failed: stored object SHA-256 does not match recorded digest."
+        )
     return attachment, content
 
 

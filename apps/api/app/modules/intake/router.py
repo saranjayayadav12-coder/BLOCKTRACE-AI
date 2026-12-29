@@ -46,6 +46,7 @@ from apps.api.app.modules.intake.service import (
     update_intake_draft,
     upload_evidence,
 )
+from apps.api.app.modules.intake.validation import MAX_EVIDENCE_BYTES_DEFAULT
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -318,8 +319,27 @@ async def upload_intake_evidence(
     db: AsyncSession = Depends(get_db_session),  # noqa: B008
     auth: AuthContext = Depends(_require_write_csrf),  # noqa: B008
 ) -> EvidenceAttachmentResponse:
+    # Stream upload in bounded chunks to prevent unbounded memory buffering.
+    chunk_size = 64 * 1024
+    chunks: list[bytes] = []
+    total_read = 0
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > MAX_EVIDENCE_BYTES_DEFAULT:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=(
+                    f"Evidence file exceeds maximum allowed size "
+                    f"({MAX_EVIDENCE_BYTES_DEFAULT} bytes)."
+                ),
+            )
+        chunks.append(chunk)
+    data = b"".join(chunks)
+
     try:
-        data = await file.read()
         attachment = await upload_evidence(
             db,
             intake_id,
@@ -357,6 +377,7 @@ async def download_intake_evidence(
             headers={
                 "Content-Disposition": f'attachment; filename="{attachment.original_filename}"',
                 "X-Content-Type-Options": "nosniff",
+                "X-Evidence-SHA256": attachment.sha256_digest,
             },
         )
     except IntakeError as exc:
