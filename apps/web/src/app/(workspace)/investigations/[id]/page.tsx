@@ -217,6 +217,12 @@ export default function InvestigationDetailPage() {
               </Button>
             ) : null}
             <Link
+              href={`/investigations/${detail.id}/intake`}
+              className="inline-flex h-8 items-center justify-center rounded-[var(--bt-radius-md)] bg-[var(--bt-accent-primary)] px-3 text-xs font-medium text-[var(--bt-text-inverse)] hover:bg-[var(--bt-accent-primary-hover)]"
+            >
+              Victim Intake
+            </Link>
+            <Link
               href="/investigations"
               className="inline-flex h-8 items-center justify-center rounded-[var(--bt-radius-md)] border border-[var(--bt-border-default)] px-3 text-xs font-medium text-[var(--bt-text-secondary)] hover:bg-[var(--bt-surface-elevated)]"
             >

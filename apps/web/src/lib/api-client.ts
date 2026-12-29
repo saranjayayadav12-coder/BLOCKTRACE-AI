@@ -2,15 +2,26 @@ import type {
   ApiHealthResponse,
   ApiReadinessResponse,
   AuthSessionResponse,
+  ChainNetwork,
   CreateInvestigationPayload,
+  IndicatorType,
+  IntakeDetail,
+  IntakeEvidenceAttachment,
+  IntakeIndicator,
+  IntakeListResponse,
+  IntakeProcessingEvent,
+  IntakeTransaction,
+  IntakeWallet,
   InvestigationAuditEvent,
   InvestigationDetail,
   InvestigationListResponse,
   InvestigationPriority,
   InvestigationSeverity,
   InvestigationStatus,
+  LossConfidence,
   UpdateInvestigationPayload,
   UserSummary,
+  WalletRole,
 } from "@blocktrace/shared-types";
 
 const API_BASE_URL =
@@ -363,5 +374,193 @@ export async function fetchAssignableUsers(): Promise<UserSummary[]> {
       cache: "no-store",
     },
     "Failed to load assignable users.",
+  );
+}
+
+export async function listInvestigationIntakes(
+  investigationId: string,
+): Promise<IntakeListResponse> {
+  const qs = new URLSearchParams({ investigation_id: investigationId, page_size: "50" });
+  return requestJson<IntakeListResponse>(
+    `/api/v1/intakes?${qs.toString()}`,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to load intake submissions.",
+  );
+}
+
+export async function fetchIntakeDetail(intakeId: string): Promise<IntakeDetail> {
+  return requestJson<IntakeDetail>(
+    `/api/v1/intakes/${encodeURIComponent(intakeId)}`,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to load intake detail.",
+  );
+}
+
+export async function createIntakeDraft(payload: {
+  investigation_id: string;
+  incident_description: string;
+  reporter_name?: string | null;
+  contact_email?: string | null;
+  country?: string | null;
+  jurisdiction?: string | null;
+  fraud_category?: string | null;
+  reported_loss_amount?: string | null;
+  reported_loss_currency?: string | null;
+  loss_confidence: LossConfidence;
+}): Promise<IntakeDetail> {
+  return requestJson<IntakeDetail>(
+    "/api/v1/intakes",
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify(payload),
+    },
+    "Failed to create intake draft.",
+  );
+}
+
+export async function transitionIntakeAction(
+  intakeId: string,
+  action: "submit" | "review" | "accept" | "link",
+  version?: number,
+): Promise<IntakeDetail> {
+  return requestJson<IntakeDetail>(
+    `/api/v1/intakes/${encodeURIComponent(intakeId)}/${action}`,
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify({ version }),
+    },
+    `Failed to ${action} intake submission.`,
+  );
+}
+
+export async function rejectIntake(
+  intakeId: string,
+  rejectionReason: string,
+  version?: number,
+): Promise<IntakeDetail> {
+  return requestJson<IntakeDetail>(
+    `/api/v1/intakes/${encodeURIComponent(intakeId)}/reject`,
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify({ rejection_reason: rejectionReason, version }),
+    },
+    "Failed to reject intake submission.",
+  );
+}
+
+export async function addIntakeWallet(
+  intakeId: string,
+  payload: {
+    network: ChainNetwork;
+    reported_address: string;
+    wallet_role: WalletRole;
+    reported_exchange_name?: string | null;
+  },
+): Promise<IntakeWallet> {
+  return requestJson<IntakeWallet>(
+    `/api/v1/intakes/${encodeURIComponent(intakeId)}/wallets`,
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify(payload),
+    },
+    "Failed to add reported wallet.",
+  );
+}
+
+export async function addIntakeTransaction(
+  intakeId: string,
+  payload: {
+    network: ChainNetwork;
+    reported_tx_hash: string;
+    reported_asset_symbol?: string | null;
+    reported_amount?: string | null;
+    reported_currency?: string | null;
+  },
+): Promise<IntakeTransaction> {
+  return requestJson<IntakeTransaction>(
+    `/api/v1/intakes/${encodeURIComponent(intakeId)}/transactions`,
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify(payload),
+    },
+    "Failed to add reported transaction.",
+  );
+}
+
+export async function addIntakeIndicator(
+  intakeId: string,
+  payload: {
+    indicator_type: IndicatorType;
+    reported_value: string;
+    notes?: string | null;
+  },
+): Promise<IntakeIndicator> {
+  return requestJson<IntakeIndicator>(
+    `/api/v1/intakes/${encodeURIComponent(intakeId)}/indicators`,
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify(payload),
+    },
+    "Failed to add indicator.",
+  );
+}
+
+export async function uploadIntakeEvidence(
+  intakeId: string,
+  file: File,
+): Promise<IntakeEvidenceAttachment> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const token = readCookie(CSRF_COOKIE_NAME);
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token) {
+    headers[CSRF_HEADER_NAME] = token;
+  }
+  return requestJson<IntakeEvidenceAttachment>(
+    `/api/v1/intakes/${encodeURIComponent(intakeId)}/evidence`,
+    {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: formData,
+    },
+    "Failed to upload evidence file.",
+  );
+}
+
+export async function fetchIntakeAudit(
+  intakeId: string,
+): Promise<IntakeProcessingEvent[]> {
+  return requestJson<IntakeProcessingEvent[]>(
+    `/api/v1/intakes/${encodeURIComponent(intakeId)}/audit`,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to load intake audit history.",
   );
 }

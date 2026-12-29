@@ -187,3 +187,151 @@ export interface InvestigationAuditEvent {
   metadata_json: Record<string, unknown>;
   created_at: string;
 }
+
+export type IntakeStatus =
+  | "DRAFT"
+  | "SUBMITTED"
+  | "UNDER_REVIEW"
+  | "ACCEPTED"
+  | "REJECTED"
+  | "LINKED_TO_INVESTIGATION";
+
+export type LossConfidence = "CONFIRMED" | "ESTIMATED" | "UNKNOWN";
+
+export type WalletRole = "SUSPECT" | "VICTIM" | "OTHER";
+
+export type IdentifierVerificationStatus =
+  | "UNVERIFIED"
+  | "FORMAT_VALID"
+  | "FORMAT_INVALID"
+  | "VERIFIED";
+
+export type IndicatorType =
+  | "DOMAIN"
+  | "URL"
+  | "EMAIL"
+  | "PHONE"
+  | "SOCIAL_HANDLE"
+  | "IMPERSONATED_ENTITY"
+  | "SCAM_TECHNIQUE"
+  | "OTHER";
+
+export interface IntakeWallet {
+  id: string;
+  intake_id: string;
+  network: ChainNetwork;
+  reported_address: string;
+  normalized_address: string | null;
+  wallet_role: WalletRole;
+  reported_exchange_name: string | null;
+  label_notes: string | null;
+  verification_status: IdentifierVerificationStatus;
+  created_at: string;
+}
+
+export interface IntakeTransaction {
+  id: string;
+  intake_id: string;
+  network: ChainNetwork;
+  reported_tx_hash: string;
+  normalized_tx_hash: string | null;
+  token_identifier: string | null;
+  reported_asset_symbol: string | null;
+  reported_amount: string | null;
+  reported_currency: string | null;
+  tx_timestamp: string | null;
+  verification_status: IdentifierVerificationStatus;
+  created_at: string;
+}
+
+export interface IntakeIndicator {
+  id: string;
+  intake_id: string;
+  indicator_type: IndicatorType;
+  reported_value: string;
+  notes: string | null;
+  verification_status: IdentifierVerificationStatus;
+  created_at: string;
+}
+
+export interface IntakeEvidenceAttachment {
+  id: string;
+  intake_id: string;
+  original_filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256_digest: string;
+  uploaded_by_id: string;
+  uploaded_at: string;
+}
+
+export interface IntakeListItem {
+  id: string;
+  reference_id: string;
+  investigation_id: string;
+  status: IntakeStatus;
+  provenance_status: ProvenanceStatus;
+  country: string | null;
+  jurisdiction: string | null;
+  fraud_category: string | null;
+  reported_loss_amount: string | null;
+  reported_loss_currency: string | null;
+  loss_confidence: LossConfidence;
+  wallet_count: number;
+  transaction_count: number;
+  evidence_count: number;
+  version: number;
+  submitted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IntakeListResponse {
+  items: IntakeListItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface IntakeDetail {
+  id: string;
+  reference_id: string;
+  investigation_id: string;
+  created_by_id: string;
+  status: IntakeStatus;
+  provenance_status: ProvenanceStatus;
+  rejection_reason: string | null;
+  reporter_name: string | null;
+  contact_email: string | null;
+  contact_phone: string | null;
+  preferred_contact_method: string | null;
+  country: string | null;
+  jurisdiction: string | null;
+  incident_description: string;
+  incident_date: string | null;
+  communication_channel: string | null;
+  fraud_category: string | null;
+  reported_loss_amount: string | null;
+  reported_loss_currency: string | null;
+  loss_confidence: LossConfidence;
+  investigative_notes: string | null;
+  version: number;
+  submitted_at: string | null;
+  processed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  wallets: IntakeWallet[];
+  transactions: IntakeTransaction[];
+  indicators: IntakeIndicator[];
+  evidence_attachments: IntakeEvidenceAttachment[];
+}
+
+export interface IntakeProcessingEvent {
+  id: string;
+  intake_id: string;
+  actor_id: string | null;
+  event_type: string;
+  metadata_json: Record<string, unknown>;
+  created_at: string;
+}

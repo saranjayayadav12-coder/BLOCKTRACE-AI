@@ -143,38 +143,6 @@ async def _reload_investigation(
     return result.scalar_one()
 
 
-async def _atomic_versioned_update(
-    session: AsyncSession,
-    *,
-    investigation_id: str,
-    expected_version: int,
-    values: dict[str, Any],
-) -> None:
-    """Apply an atomic compare-and-swap update guarding against concurrent overwrites."""
-    now = datetime.now(tz=UTC)
-    stmt = (
-        update(Investigation)
-        .where(Investigation.id == investigation_id, Investigation.version == expected_version)
-        .values(**values, version=expected_version + 1, updated_at=now)
-    )
-    result = await session.execute(stmt)
-    if (result.rowcount or 0) != 1:  # type: ignore[attr-defined]
-        raise InvestigationConflictError(
-            "Investigation was modified by another request. Refresh and try again."
-        )
-    await session.flush()
-
-
-async def _reload_investigation(
-    session: AsyncSession,
-    investigation_id: str,
-) -> Investigation:
-    result = await session.execute(
-        select(Investigation).where(Investigation.id == investigation_id).execution_options(populate_existing=True)
-    )
-    return result.scalar_one()
-
-
 async def _record_event(
     session: AsyncSession,
     *,
@@ -581,7 +549,9 @@ async def close_investigation(
         )
     cleaned_reason = closure_reason.strip()
     if len(cleaned_reason) < 5:
-        raise InvestigationError("Closure reason must contain at least 5 non-whitespace characters.")
+        raise InvestigationError(
+            "Closure reason must contain at least 5 non-whitespace characters."
+        )
     if not can_transition(investigation.status, InvestigationStatus.CLOSED):
         raise InvestigationConflictError(
             f"Cannot close investigation from status {investigation.status}."
