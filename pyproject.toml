@@ -1,0 +1,66 @@
+[project]
+name = "blocktrace-ai"
+version = "0.1.0"
+description = "BLOCKTRACE AI modular monolith backend and domain packages (SIH26183)"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.32.0,<1.0.0",
+    "pydantic>=2.9.0,<3.0.0",
+    "pydantic-settings>=2.6.0,<3.0.0",
+    "sqlalchemy[asyncio]>=2.0.35,<3.0.0",
+    "alembic>=1.14.0,<2.0.0",
+    "psycopg[binary]>=3.2.0,<4.0.0",
+    "redis>=5.2.0,<6.0.0",
+    "boto3>=1.35.0,<2.0.0",
+    "httpx>=0.27.0,<1.0.0",
+    "networkx>=3.4,<4.0",
+    "argon2-cffi>=23.1.0,<26.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3,<10.0.0",
+    "pytest-asyncio>=1.0.0,<2.0.0",
+    "ruff>=0.8.0,<1.0.0",
+    "mypy>=1.13.0,<2.0.0",
+    "pip-audit>=2.10.1",
+    "aiosqlite>=0.20.0,<1.0.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["apps/api", "services", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N", "S", "SIM"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S106"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+namespace_packages = true
+explicit_package_bases = true
+mypy_path = "."
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "apps/api/tests"]
+asyncio_mode = "auto"
+addopts = "-q --tb=short"
+pythonpath = ["."]

@@ -1,0 +1,15 @@
+@import "../../../../packages/ui/src/tokens.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bt-bg-primary);
+  color: var(--bt-text-primary);
+  font-family: var(--bt-font-sans);
+  overflow-x: hidden;
+}

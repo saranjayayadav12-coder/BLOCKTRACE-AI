@@ -1,0 +1,28 @@
+{
+  "name": "blocktrace-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "BLOCKTRACE AI — Blockchain Forensics and Financial Crime Intelligence Platform (SIH26183)",
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "dev:web": "pnpm --filter @blocktrace/web dev",
+    "dev:api": "uv run uvicorn apps.api.app.main:app --reload --host 127.0.0.1 --port 8000",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "lint:py": "uv run ruff check .",
+    "format:py": "uv run ruff format --check .",
+    "typecheck": "turbo run typecheck",
+    "typecheck:py": "uv run mypy apps services",
+    "test": "turbo run test",
+    "test:py": "uv run pytest",
+    "check:all": "pnpm lint && pnpm typecheck && pnpm lint:py && pnpm typecheck:py && pnpm test:py"
+  },
+  "devDependencies": {
+    "turbo": "^2.5.0"
+  }
+}
