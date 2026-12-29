@@ -22,7 +22,10 @@ from apps.api.app.modules.auth.security import hash_token
 from apps.api.app.modules.auth.service import (
     AccountProvisioningError,
     bootstrap_admin,
+    create_session,
     create_user,
+    resolve_session,
+    revoke_all_user_sessions,
 )
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -346,3 +349,39 @@ async def test_full_auth_session_csrf_fixation_and_rbac_flow() -> None:
             assert len(users) == 5
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_sessions_revoke_all_and_disable_user(
+    db_session: AsyncSession,
+) -> None:
+    user = await create_user(
+        db_session,
+        email="multi@agency.example",
+        display_name="Multi Session User",
+        password="MultiStrongPassword!123",
+        role=UserRole.INVESTIGATOR,
+    )
+    await db_session.flush()
+
+    _, token_a, _ = await create_session(db_session, user, ttl_minutes=60)
+    _, token_b, _ = await create_session(db_session, user, ttl_minutes=60)
+    assert token_a != token_b
+
+    # Both concurrent sessions are valid initially
+    assert (await resolve_session(db_session, token_a)) is not None
+    assert (await resolve_session(db_session, token_b)) is not None
+
+    # Disabling user immediately invalidates session resolution
+    user.status = AccountStatus.DISABLED.value
+    await db_session.flush()
+    assert (await resolve_session(db_session, token_a)) is None
+    assert (await resolve_session(db_session, token_b)) is None
+
+    # Re-enable and explicitly revoke all active sessions (e.g., password change)
+    user.status = AccountStatus.ACTIVE.value
+    await db_session.flush()
+    revoked_count = await revoke_all_user_sessions(db_session, user.id)
+    assert revoked_count == 2
+    assert (await resolve_session(db_session, token_a)) is None
+    assert (await resolve_session(db_session, token_b)) is None

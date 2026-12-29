@@ -6,17 +6,22 @@ import {
   Button,
   Card,
   Input,
+  LoadingIndicator,
   PageContainer,
   ProvenanceBadge,
 } from "@blocktrace/ui";
-import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { ApiRequestError } from "@/lib/api-client";
+import { getSafeRedirectPath, validateLoginInput } from "@/lib/auth-helpers";
 
-export default function LoginPage() {
+function LoginForm() {
   const { status, signIn } = useAuth();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const redirectTarget = getSafeRedirectPath(searchParams.get("next"));
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -24,17 +29,23 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (status === "authenticated") {
-      router.replace("/dashboard");
+      router.replace(redirectTarget);
     }
-  }, [status, router]);
+  }, [status, redirectTarget, router]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const validationError = validateLoginInput(email, password);
+    if (validationError) {
+      setFormError(validationError);
+      return;
+    }
+
     setFormError(null);
     setSubmitting(true);
     try {
       await signIn(email.trim(), password);
-      router.replace("/dashboard");
+      router.replace(redirectTarget);
     } catch (err) {
       if (err instanceof ApiRequestError) {
         setFormError(err.message);
@@ -47,79 +58,87 @@ export default function LoginPage() {
   };
 
   return (
-    <PageContainer className="flex min-h-screen items-center justify-center">
-      <Card className="w-full max-w-md space-y-6 p-6 sm:p-8">
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone="accent" className="font-mono">
-              BLOCKTRACE AI
-            </Badge>
-            <ProvenanceBadge status="UNAVAILABLE" />
-          </div>
-          <h1 className="text-2xl font-semibold tracking-tight text-bt-text-primary">
-            Investigator Sign In
-          </h1>
-          <p className="text-xs leading-relaxed text-bt-text-secondary">
-            Access requires an administrator-provisioned investigator account.
-            Sessions are stored server-side via HTTP-only cookies.
-          </p>
+    <Card className="w-full max-w-md space-y-6 p-6 sm:p-8">
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone="accent" className="font-mono">
+            BLOCKTRACE AI
+          </Badge>
+          <ProvenanceBadge status="UNAVAILABLE" />
+        </div>
+        <h1 className="text-2xl font-semibold tracking-tight text-bt-text-primary">
+          Investigator Sign In
+        </h1>
+        <p className="text-xs leading-relaxed text-bt-text-secondary">
+          Access requires an administrator-provisioned investigator account.
+          Sessions are stored server-side via HTTP-only cookies.
+        </p>
+      </div>
+
+      {formError ? (
+        <Alert tone="critical" title="Sign in failed" description={formError} />
+      ) : null}
+
+      <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-4">
+        <div className="space-y-1.5">
+          <label
+            htmlFor="login-email"
+            className="block text-xs font-medium text-bt-text-secondary"
+          >
+            Email address
+          </label>
+          <Input
+            id="login-email"
+            name="email"
+            type="email"
+            autoComplete="email"
+            required
+            disabled={submitting}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="investigator@agency.example"
+          />
         </div>
 
-        {formError ? (
-          <Alert tone="critical" title="Sign in failed" description={formError} />
-        ) : null}
+        <div className="space-y-1.5">
+          <label
+            htmlFor="login-password"
+            className="block text-xs font-medium text-bt-text-secondary"
+          >
+            Password
+          </label>
+          <Input
+            id="login-password"
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            required
+            disabled={submitting}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Enter password"
+          />
+        </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-          <div className="space-y-1.5">
-            <label
-              htmlFor="login-email"
-              className="block text-xs font-medium text-bt-text-secondary"
-            >
-              Email address
-            </label>
-            <Input
-              id="login-email"
-              name="email"
-              type="email"
-              autoComplete="email"
-              required
-              disabled={submitting}
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="investigator@agency.example"
-            />
-          </div>
+        <Button type="submit" variant="primary" className="w-full" loading={submitting}>
+          Sign In
+        </Button>
+      </form>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="login-password"
-              className="block text-xs font-medium text-bt-text-secondary"
-            >
-              Password
-            </label>
-            <Input
-              id="login-password"
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              required
-              disabled={submitting}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter password"
-            />
-          </div>
+      <p className="border-t border-[var(--bt-border-subtle)] pt-4 text-[11px] leading-relaxed text-bt-text-muted">
+        Public registration is disabled. Never submit cryptocurrency private
+        keys or seed phrases.
+      </p>
+    </Card>
+  );
+}
 
-          <Button type="submit" variant="primary" className="w-full" loading={submitting}>
-            Sign In
-          </Button>
-        </form>
-
-        <p className="border-t border-[var(--bt-border-subtle)] pt-4 text-[11px] leading-relaxed text-bt-text-muted">
-          Public registration is disabled. Never submit cryptocurrency private
-          keys or seed phrases.
-        </p>
-      </Card>
+export default function LoginPage() {
+  return (
+    <PageContainer className="flex min-h-screen items-center justify-center">
+      <Suspense fallback={<LoadingIndicator label="Loading sign in…" />}>
+        <LoginForm />
+      </Suspense>
     </PageContainer>
   );
 }

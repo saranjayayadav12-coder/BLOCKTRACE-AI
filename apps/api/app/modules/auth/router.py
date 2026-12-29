@@ -126,8 +126,20 @@ async def logout(
     raw_token = request.cookies.get(settings.session_cookie_name)
     if raw_token:
         await revoke_session_by_token(db, raw_token)
-    response.delete_cookie(key=settings.session_cookie_name, path="/")
-    response.delete_cookie(key=settings.csrf_cookie_name, path="/")
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        path="/",
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite=settings.session_cookie_samesite,
+    )
+    response.delete_cookie(
+        key=settings.csrf_cookie_name,
+        path="/",
+        httponly=False,
+        secure=settings.session_cookie_secure,
+        samesite=settings.session_cookie_samesite,
+    )
     logger.info("auth_logout=ok user_id=%s", _auth.user.id)
     return MessageResponse(message="Signed out successfully.")
 

@@ -11,7 +11,7 @@ from apps.api.app.modules.auth.security import (
     verify_dummy_password,
     verify_password,
 )
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -132,6 +132,18 @@ async def revoke_session_by_token(session: AsyncSession, raw_token: str) -> bool
     user_session.revoked_at = datetime.now(tz=UTC)
     await session.flush()
     return True
+
+
+async def revoke_all_user_sessions(session: AsyncSession, user_id: str) -> int:
+    """Revoke all active sessions for a user (use on password/status/role change)."""
+    now = datetime.now(tz=UTC)
+    result = await session.execute(
+        update(UserSession)
+        .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    await session.flush()
+    return int(result.rowcount or 0)  # type: ignore[attr-defined]
 
 
 async def create_user(
