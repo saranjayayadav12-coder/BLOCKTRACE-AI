@@ -67,11 +67,16 @@ class Settings(BaseSettings):
     s3_region: str = "us-east-1"
     s3_secure: bool = False
 
-    # External providers (optional, unconfigured by default)
+    # External blockchain providers (optional, explicit enablement, no hardcoded keys)
+    blockchain_request_timeout_seconds: float = Field(default=10.0, gt=0.5, le=60.0)
+    blockchain_max_retries: int = Field(default=2, ge=0, le=5)
+    blockchain_max_response_bytes: int = Field(default=2_097_152, ge=1024, le=10_485_760)
+    blockstream_enabled: bool = True
+    blockstream_api_base_url: str = "https://blockstream.info/api"
+    alchemy_enabled: bool = True
     alchemy_api_key: SecretStr | None = None
     etherscan_api_key: SecretStr | None = None
     blockchair_api_key: SecretStr | None = None
-    blockstream_api_base_url: str = "https://blockstream.info/api"
 
     llm_provider: str | None = None
     llm_api_key: SecretStr | None = None

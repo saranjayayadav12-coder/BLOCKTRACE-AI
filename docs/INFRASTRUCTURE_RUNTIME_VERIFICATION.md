@@ -230,10 +230,95 @@ All 21 isolated checks passed against the real running stack using ephemeral tes
 
 ---
 
-## 10. Remaining Limitations
+## 10. Foundation UI Remediation After Interactive Chrome E2E (2026-12-30)
 
-- **Chrome MCP file-upload restriction:** Browser Step 7 (`mcp_chrome_devtools_upload_file`) was blocked by the Chrome DevTools MCP workspace-root policy; live RustFS upload/download/SHA-256 verification passed via HTTP against the running backend.
-- **Minor UI polish items found by Chrome QA:** Missing `favicon.ico` (`404`), login page `UNAVAILABLE` badge shown while live, and sidebar footer reading `PHASE 02 — APP SHELL / Modules not yet connected`.
+Three application-level UI defects identified during interactive Chrome QA were resolved without modifying backend security controls or introducing fake statuses:
+
+1. **Login Page Availability Badge** ([login/page.tsx](file:///c:/BLOCKTRACE%20AI/apps/web/src/app/login/page.tsx), [api-client.ts](file:///c:/BLOCKTRACE%20AI/apps/web/src/lib/api-client.ts)):
+   - **Root cause:** Line 66 rendered a hardcoded `<ProvenanceBadge status="UNAVAILABLE" />` regardless of actual backend health.
+   - **Fix:** Added `fetchApiAvailability(signal)` in `api-client.ts` probing `GET /ready` with `cache: "no-store"` and mapping **HTTP status only** (`200` → `API Ready`, `503` → `API Degraded`, network/other error → `API Unavailable`, initial → `Checking API…`). Zero internal dependency names or error details are exposed on the unauthenticated login screen.
+2. **Sidebar Status Copy** ([AppShell.tsx](file:///c:/BLOCKTRACE%20AI/apps/web/src/components/shell/AppShell.tsx)):
+   - **Root cause:** Outdated footer text read `Phase 02 — App Shell / Modules not yet connected`.
+   - **Fix:** Updated to `Auth · Cases · Intake` / `Blockchain tracing pending` to accurately reflect implemented vs pending capabilities.
+3. **Favicon HTTP 404** (`apps/web/src/app/favicon.ico`):
+   - **Root cause:** No `favicon.ico` existed in Next.js App Router, causing `GET /favicon.ico` → `404`.
+   - **Fix:** Generated a valid `32×32` PNG-in-ICO `apps/web/src/app/favicon.ico` (175 bytes) matching the BLOCKTRACE AI obsidian/cyan palette.
+   - **Verified live** on `next start`: `FAVICON_HTTP=200 SIZE=175 TYPE=image/x-icon`, `LOGIN_HTTP=200`.
+4. **Frontend Evidence Upload & Download UI** ([intake/page.tsx](file:///c:/BLOCKTRACE%20AI/apps/web/src/app/(workspace)/investigations/[id]/intake/page.tsx), [api-client.ts](file:///c:/BLOCKTRACE%20AI/apps/web/src/lib/api-client.ts)):
+   - Verified `uploadIntakeEvidence()` builds `FormData`, sends `credentials: "include"`, attaches `X-CSRF-Token` from `bt_csrf` cookie, omits manual `Content-Type` (so browser sets multipart boundary), and surfaces backend `detail` errors via `ApiRequestError`.
+   - Added `getEvidenceDownloadUrl(intakeId, attachmentId)`, rendered file size (`bytes`) + full SHA-256 digest + authenticated `Download` link on each attachment card, and reset the `<input type="file">` element via `useRef` after upload.
+   - **Browser file-dialog upload status:** **STILL BLOCKED (MCP workspace-root restriction)** — `mcp_chrome_devtools_upload_file` denies local file paths outside its configured workspace roots. Live RustFS upload/metadata/SHA-256/byte-for-byte download/403/409/503 remains **VERIFIED** via the prior live HTTP E2E pass.
+
+### Regression Quality Gates (After UI Remediation)
+- **Python:** `uv run ruff check .` (**PASS**), `uv run ruff format --check .` (**PASS**, 81 files), `uv run mypy apps services scripts` (**PASS**, 56 files), `uv run pytest -v` (**33 passed, 3 skipped [live integration], 1 warning** — Docker Desktop was stopped after server restart, so live container tests were explicitly skipped, not faked).
+- **Frontend:** `pnpm test` (**13/13 passed**), `pnpm typecheck` (**5/5**), `pnpm lint` (**5/5**, `--max-warnings 0`), `pnpm build` (**18/18** static pages including `/favicon.ico`).
+- **Live Next.js server check:** `GET /favicon.ico` → `200` (`175` bytes, `image/x-icon`); `GET /login` → `200`.
+- **Cleanup:** Temporary `next start` server stopped; no temporary test accounts, records, or fixture files left behind.
+
+---
+
+## 11. Final Live Infrastructure & Integration Verification (Phases 01–05, 2026-12-30)
+
+Executed against live Docker Engine services (`postgres:16.8-alpine3.21`, `redis:7.4.2-alpine3.21`, `rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620`), all **Up (healthy)** with loopback-only bindings (`127.0.0.1:5432`, `6379`, `9000-9001`).
+
+### Two Real Defects Caught & Fixed During Live Verification
+1. **PostgreSQL Session Commit Race Condition** ([router.py](file:///c:/BLOCKTRACE%20AI/apps/api/app/modules/auth/router.py)):
+   - **Defect:** `login()` returned `Set-Cookie` headers before FastAPI's `yield`-dependency `get_db_session()` committed the new `user_sessions` row. Under live PostgreSQL, rapid follow-up requests received `401 Unauthorized` right after `200 OK` login.
+   - **Fix:** Added explicit `await db.commit()` before returning in `login()`, `logout()`, and `provision_user()`.
+   - **Verified:** 10/10 rapid sequential `login → /me → logout → /me (401)` cycles passed against live PostgreSQL.
+2. **Non-Deterministic Redis Rate-Limit Key Leak Between Test Runs** ([test_auth.py](file:///c:/BLOCKTRACE%20AI/apps/api/tests/test_auth.py)):
+   - **Defect:** Running `pytest` twice within 300 seconds hit the persisted Redis key `bt:ratelimit:login:testclient:brute@agency.example` because `reset_all()` only cleared in-memory state.
+   - **Fix:** Added `await login_rate_limiter.clear_async("testclient:brute@agency.example")` before and after the brute-force assertion in `test_full_auth_session_csrf_fixation_and_rbac_flow`.
+
+### Results Summary
+
+| Check | Status | Details |
+| --- | --- | --- |
+| Docker Compose health (`postgres`, `redis`, `rustfs`) | **PASS** | All 3 containers `Up (healthy)`, no volumes deleted. |
+| Alembic migration head | **PASS** | `0003_create_victim_intake (head)`. |
+| Live integration tests (`RUN_LIVE_INTEGRATION=1`) | **PASS** | **3/3 passed, 0 skipped** (RustFS lifecycle/privacy/SHA-256/bad creds, Redis PING + distributed rate limit, FastAPI `/health` + `/ready`). |
+| Full backend pytest (`RUN_LIVE_INTEGRATION=1`) | **PASS** | **36 passed, 0 skipped, 1 warning** (`11.09s`, upstream `StarletteDeprecationWarning`). |
+| Ruff check / format / Mypy | **PASS** | `All checks passed!`, `81 files already formatted`, `0 issues in 56 source files`. |
+| Live backend endpoints | **PASS** | `GET /health` → `200`, `GET /ready` → `200` (CORS `Access-Control-Allow-Origin: http://localhost:3000` verified; all 3 dependencies `"ok"`). |
+| Frontend tests / typecheck / lint / build | **PASS** | `test` `13/13`, `typecheck` `5/5`, `lint` `5/5` (`--max-warnings 0`), `build` `18/18` static pages. |
+| Live frontend endpoints | **PASS** | `GET /login` → `200`, `GET /favicon.ico` → `200` (`175` bytes, `image/x-icon`). |
+| Live HTTP evidence workflow (RustFS + PG) | **PASS** | Upload (`201`, SHA-256 match), duplicate (`409`), DB metadata verified, download (`200`, byte-for-byte + `X-Evidence-SHA256`), viewer blocked (`403`), corrupted object rejected (`503`). |
+| Cleanup & data preservation | **PASS** | Isolated S3 object deleted (`object_exists == False`); all 5 DB tables returned to exact pre-test count `0`. |
+| Interactive browser evidence upload (`setInputFiles`) | **PASS** | Verified via isolated temporary Playwright `1.66.1` + Chromium `161.0.8219.4` in scratch directory (no repo dependency changes). Full details in Section 12. |
+
+---
+
+## 12. Playwright Browser Evidence-Upload E2E Verification (2026-12-30)
+
+Executed using an isolated temporary Playwright `1.66.1` + Chromium `161.0.8219.4` installation inside the conversation scratch directory (removed after testing). Zero changes made to `package.json`, `pnpm-lock.yaml`, `pyproject.toml`, or `uv.lock`. All requests hit the real running Next.js frontend (`http://localhost:3000`), FastAPI backend (`http://127.0.0.1:8000`), PostgreSQL 16.8, Redis 7.4.2, and RustFS 1.1.0.
+
+| # | Check | Status | Details |
+| --- | --- | --- | --- |
+| 1 | `/favicon.ico` | **PASS** | `HTTP 200`. |
+| 2 | Login live `API Ready` badge | **PASS** | Displayed `API Ready` (no `UNAVAILABLE`, no internal dependency names). |
+| 3 | Admin login & sidebar status | **PASS** | Redirected to `/dashboard`; sidebar displayed `Auth · Cases · Intake` / `Blockchain tracing pending`. |
+| 4 | Create investigation & draft intake | **PASS** | `fc00f441-1c80-4757-b41f-588db6c909c2` / `e9c4e786-dcec-4e1f-a1d8-bfca710e1b7b` (`201 Created`). |
+| 5 | File selection & PNG upload (`set_input_files`) | **PASS** | Button disabled before selection, enabled after; `POST .../evidence` → `201`; UI rendered attachment + full SHA-256; input cleanly reset (`value == ""`). |
+| 6 | Duplicate upload handling | **PASS** | Re-uploading identical bytes returned `409 Conflict` and displayed UI error (`already attached`). |
+| 7 | Invalid content upload error handling | **PASS** | Fake PNG bytes returned `400 Bad Request` and displayed UI `Intake error` alert. |
+| 8 | File-input reuse | **PASS** | Second unique PNG uploaded cleanly on same input (`201`); UI showed `Evidence Attachments (2)` with both full SHA-256 digests. |
+| 9 | Authenticated browser download | **PASS** | Clicking UI `Download (63 B)` link returned exact 63-byte original payload with matching SHA-256. |
+| 10 | Reload persistence | **PASS** | Hard reload confirmed both attachments and digests persisted from PostgreSQL. |
+| 11 | Direct DB & RustFS verification | **PASS** | Both rows and both RustFS objects verified byte-for-byte with matching SHA-256 (`bytes=63`, `sha_match=True`). |
+| 12 | Unauthorized `VIEWER` download rejection | **PASS** | Fresh isolated browser context logged in as `VIEWER` received `HTTP 403`. |
+| 13 | Console & network audit | **PASS** | Only 3 expected `4xx` responses (`401` logged-out `/me`, `409` duplicate upload, `400` invalid upload); zero `5xx`, zero `404` favicon, zero JS/hydration errors. |
+| 14 | Cleanup | **PASS** | Both RustFS objects deleted (`object_exists == False`); all 5 DB tables returned to `0`; temporary servers stopped; temporary `scratch\pw-e2e` Playwright venv & Chromium cache completely deleted (`SCRATCH_PW_DELETED= True`). |
+
+**Retained artifacts (conversation artifact directory only, outside repository):**
+- `pw_login_ready.png`
+- `pw_intake_evidence.png`
+
+---
+
+## 13. Remaining Limitations
+
+- **Chrome DevTools MCP file-upload restriction:** `mcp_chrome_devtools_upload_file` remains restricted by its workspace-root policy; Playwright `set_input_files()` verified the complete browser upload/download flow cleanly instead.
+- **Python warning:** Upstream `StarletteDeprecationWarning` (`starlette/testclient.py:41` — `httpx` deprecated in favor of `httpx2`); intentionally not suppressed.
 - **Windows `psycopg3` async event loop:** `psycopg` async cannot run on Python's default Windows `ProactorEventLoop`. When launching `uvicorn` directly on Windows against `postgresql+psycopg://`, use a `SelectorEventLoop` (Linux/Docker uses `SelectorEventLoop` natively).
 - **Redis immediate post-restart call:** An existing idle TCP socket throws one `ConnectionError` on the first command immediately following a server restart before `redis-py` reconnects on the next command (mitigated partially with `health_check_interval=30`).
 - **Unrelated container:** Pre-existing exited container `quizzical_jones` (`hello-world`) was left untouched.

@@ -179,6 +179,8 @@ export interface UpdateInvestigationPayload {
   reporting_channel?: string | null;
 }
 
+export type AuditChainStatus = "CHAINED_VERIFIED" | "LEGACY_UNCHAINED" | "INVALID";
+
 export interface InvestigationAuditEvent {
   id: string;
   investigation_id: string;
@@ -186,6 +188,9 @@ export interface InvestigationAuditEvent {
   event_type: InvestigationEventType;
   metadata_json: Record<string, unknown>;
   created_at: string;
+  chain_seq?: number | null;
+  event_hash?: string | null;
+  chain_status?: AuditChainStatus;
 }
 
 export type IntakeStatus =
@@ -334,4 +339,320 @@ export interface IntakeProcessingEvent {
   event_type: string;
   metadata_json: Record<string, unknown>;
   created_at: string;
+  chain_seq?: number | null;
+  event_hash?: string | null;
+  chain_status?: AuditChainStatus;
+}
+
+export interface ProviderMetadata {
+  provider_name: string;
+  network: ChainNetwork;
+  chain_model: ChainModel;
+  retrieved_at: string;
+  source_reference: string;
+  provenance_status: ProvenanceStatus;
+  limitations: string[];
+  normalization_version: string;
+}
+
+export interface SupportedNetworkInfo {
+  network: ChainNetwork;
+  chain_model: ChainModel;
+  native_symbol: string;
+  chain_id: number | null;
+  provider_name: string;
+  enabled: boolean;
+  configured: boolean;
+  provenance_status: ProvenanceStatus;
+  status_detail: string;
+}
+
+export interface ProviderHealthStatus {
+  provider_name: string;
+  network: ChainNetwork;
+  chain_model: ChainModel;
+  configured: boolean;
+  reachable: boolean;
+  provenance_status: ProvenanceStatus;
+  latest_block_height: number | null;
+  latency_ms: number | null;
+  checked_at: string;
+  detail: string;
+}
+
+export interface NormalizedBlock {
+  metadata: ProviderMetadata;
+  block_height: number;
+  block_hash: string;
+  parent_hash: string | null;
+  timestamp: string | null;
+  tx_count: number | null;
+  size_bytes: number | null;
+  weight: number | null;
+  gas_used: number | null;
+  gas_limit: number | null;
+}
+
+export interface BitcoinAddressInfo {
+  metadata: ProviderMetadata;
+  address: string;
+  chain_tx_count: number;
+  mempool_tx_count: number;
+  funded_txo_sum_sats: number;
+  spent_txo_sum_sats: number;
+  confirmed_balance_sats: number;
+  confirmed_balance_btc: string;
+  mempool_delta_sats: number;
+  mempool_delta_btc: string;
+}
+
+export interface BitcoinTxInput {
+  prev_txid: string | null;
+  prev_vout: number | null;
+  is_coinbase: boolean;
+  address: string | null;
+  value_sats: number | null;
+  value_btc: string | null;
+}
+
+export interface BitcoinTxOutput {
+  index: number;
+  address: string | null;
+  script_type: string | null;
+  value_sats: number;
+  value_btc: string;
+}
+
+export interface BitcoinTransaction {
+  metadata: ProviderMetadata;
+  txid: string;
+  confirmed: boolean;
+  block_height: number | null;
+  block_hash: string | null;
+  block_time: string | null;
+  fee_sats: number | null;
+  fee_btc: string | null;
+  size_bytes: number | null;
+  weight: number | null;
+  inputs: BitcoinTxInput[];
+  outputs: BitcoinTxOutput[];
+}
+
+export interface EvmAddressInfo {
+  metadata: ProviderMetadata;
+  chain_id: number;
+  native_symbol: string;
+  address: string;
+  balance_wei: string;
+  balance_native: string;
+  block_tag: string;
+}
+
+export interface EvmTransaction {
+  metadata: ProviderMetadata;
+  chain_id: number;
+  native_symbol: string;
+  tx_hash: string;
+  from_address: string;
+  to_address: string | null;
+  value_wei: string;
+  value_native: string;
+  nonce: number;
+  gas_limit: number;
+  gas_price_wei: string | null;
+  block_number: number | null;
+  block_hash: string | null;
+  transaction_index: number | null;
+  receipt_status: "SUCCESS" | "REVERTED" | "PENDING" | "UNKNOWN";
+  gas_used: number | null;
+  effective_gas_price_wei: string | null;
+  contract_created: string | null;
+}
+
+export interface WalletProfile {
+  id: string;
+  network: ChainNetwork;
+  chain_model: ChainModel;
+  address_original: string;
+  address_normalized: string;
+  validation_status: string;
+  native_symbol: string;
+  balance_raw: string | null;
+  balance_decimal: string | null;
+  balance_status: "AVAILABLE" | "ZERO" | "UNAVAILABLE" | "UNSUPPORTED" | string;
+  tx_count: number | null;
+  incoming_tx_count: number;
+  outgoing_tx_count: number;
+  total_incoming_raw: string | null;
+  total_incoming_decimal: string | null;
+  total_outgoing_raw: string | null;
+  total_outgoing_decimal: string | null;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  history_complete: boolean;
+  provider_name: string;
+  source_reference: string;
+  provenance_status: ProvenanceStatus;
+  limitations: string[];
+  retrieved_at: string;
+  updated_at: string;
+  cached: boolean;
+}
+
+export interface NormalizedTransaction {
+  id: string;
+  network: ChainNetwork;
+  chain_model: ChainModel;
+  tx_hash: string;
+  block_number: number | null;
+  block_hash: string | null;
+  block_timestamp: string | null;
+  confirmed: boolean;
+  confirmation_count: number | null;
+  from_address: string | null;
+  to_address: string | null;
+  native_symbol: string;
+  value_raw: string | null;
+  value_decimal: string | null;
+  fee_raw: string | null;
+  fee_decimal: string | null;
+  gas_used: number | null;
+  gas_price_raw: string | null;
+  nonce: number | null;
+  receipt_status: string;
+  input_data_available: boolean | null;
+  inputs: Record<string, unknown>[];
+  outputs: Record<string, unknown>[];
+  provider_name: string;
+  source_reference: string;
+  provenance_status: ProvenanceStatus;
+  limitations: string[];
+  retrieved_at: string;
+}
+
+export interface TokenTransferItem {
+  id: string;
+  network: ChainNetwork;
+  tx_hash: string;
+  transfer_key: string;
+  token_contract_address: string | null;
+  token_symbol: string | null;
+  token_name: string | null;
+  token_decimals: number | null;
+  metadata_verified: boolean;
+  from_address: string | null;
+  to_address: string | null;
+  amount_raw: string | null;
+  amount_decimal: string | null;
+  block_number: number | null;
+  block_timestamp: string | null;
+  log_index: number | null;
+  provider_name: string;
+  source_reference: string;
+  provenance_status: ProvenanceStatus;
+  limitations: string[];
+  retrieved_at: string;
+}
+
+export interface CounterpartyItem {
+  id: string;
+  network: ChainNetwork;
+  counterparty_address: string;
+  identity_status: string;
+  tx_count: number;
+  incoming_count: number;
+  outgoing_count: number;
+  total_incoming_raw: string | null;
+  total_incoming_decimal: string | null;
+  total_outgoing_raw: string | null;
+  total_outgoing_decimal: string | null;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  related_tx_hashes: string[];
+  provenance_status: ProvenanceStatus;
+  provider_name: string;
+  updated_at: string;
+}
+
+export interface WalletTimelineItem {
+  id: string;
+  network: ChainNetwork;
+  observation_key: string;
+  event_type: string;
+  tx_hash: string | null;
+  counterparty_address: string | null;
+  direction: string;
+  asset_symbol: string | null;
+  amount_raw: string | null;
+  amount_decimal: string | null;
+  confirmed: boolean;
+  block_number: number | null;
+  observed_at: string | null;
+  provenance_status: ProvenanceStatus;
+  provider_name: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface IntelligenceIndicatorItem {
+  id: string;
+  network: ChainNetwork;
+  indicator_type: string;
+  window_key: string;
+  explanation: string;
+  supporting_tx_hashes: string[];
+  observations: Record<string, unknown>;
+  limitations: string[];
+  data_source: string;
+  provenance_status: ProvenanceStatus;
+  detected_at: string;
+}
+
+export interface PaginatedWalletTransactions {
+  items: NormalizedTransaction[];
+  total: number;
+  limit: number;
+  offset: number;
+  history_complete: boolean;
+  limitations: string[];
+}
+
+export interface PaginatedWalletTransfers {
+  items: TokenTransferItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  supported: boolean;
+  limitations: string[];
+}
+
+export interface PaginatedWalletCounterparties {
+  items: CounterpartyItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface PaginatedWalletTimeline {
+  items: WalletTimelineItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface WalletIndicatorsList {
+  items: IntelligenceIndicatorItem[];
+  total: number;
+  disclaimer: string;
+}
+
+export interface InvestigationWalletLink {
+  id: string;
+  investigation_id: string;
+  wallet_profile_id: string;
+  intake_id: string | null;
+  added_by_user_id: string;
+  role_label: string;
+  notes: string | null;
+  created_at: string;
+  wallet: WalletProfile;
 }

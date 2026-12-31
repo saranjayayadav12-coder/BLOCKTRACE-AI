@@ -6,6 +6,7 @@ from apps.api.app.core.config import get_settings
 from apps.api.app.db.base import Base
 from apps.api.app.modules.auth import models as _auth_models  # noqa: F401
 from apps.api.app.modules.intake import models as _intake_models  # noqa: F401
+from apps.api.app.modules.intelligence import models as _intelligence_models  # noqa: F401
 from apps.api.app.modules.investigations import models as _investigation_models  # noqa: F401
 from sqlalchemy import engine_from_config, pool
 

@@ -82,7 +82,9 @@ async def create(
 ) -> InvestigationResponse:
     try:
         investigation = await create_investigation(db, auth.user, payload)
-        return await serialize_investigation(db, investigation)
+        result = await serialize_investigation(db, investigation)
+        await db.commit()
+        return result
     except InvestigationError as exc:
         raise _map_domain_error(exc) from exc
 
@@ -140,7 +142,9 @@ async def update(
 ) -> InvestigationResponse:
     try:
         investigation = await update_investigation(db, investigation_id, auth.user, payload)
-        return await serialize_investigation(db, investigation)
+        result = await serialize_investigation(db, investigation)
+        await db.commit()
+        return result
     except InvestigationError as exc:
         raise _map_domain_error(exc) from exc
 
@@ -160,7 +164,9 @@ async def assign(
             payload.assigned_to_id,
             expected_version=payload.version,
         )
-        return await serialize_investigation(db, investigation)
+        result = await serialize_investigation(db, investigation)
+        await db.commit()
+        return result
     except InvestigationError as exc:
         raise _map_domain_error(exc) from exc
 
@@ -180,7 +186,9 @@ async def change_status(
             payload.status,
             expected_version=payload.version,
         )
-        return await serialize_investigation(db, investigation)
+        result = await serialize_investigation(db, investigation)
+        await db.commit()
+        return result
     except InvestigationError as exc:
         raise _map_domain_error(exc) from exc
 
@@ -200,7 +208,9 @@ async def close(
             payload.closure_reason,
             expected_version=payload.version,
         )
-        return await serialize_investigation(db, investigation)
+        result = await serialize_investigation(db, investigation)
+        await db.commit()
+        return result
     except InvestigationError as exc:
         raise _map_domain_error(exc) from exc
 
@@ -219,7 +229,9 @@ async def reopen(
             auth.user,
             expected_version=payload.version if payload else None,
         )
-        return await serialize_investigation(db, investigation)
+        result = await serialize_investigation(db, investigation)
+        await db.commit()
+        return result
     except InvestigationError as exc:
         raise _map_domain_error(exc) from exc
 

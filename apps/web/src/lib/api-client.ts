@@ -2,8 +2,12 @@ import type {
   ApiHealthResponse,
   ApiReadinessResponse,
   AuthSessionResponse,
+  BitcoinAddressInfo,
+  BitcoinTransaction,
   ChainNetwork,
   CreateInvestigationPayload,
+  EvmAddressInfo,
+  EvmTransaction,
   IndicatorType,
   IntakeDetail,
   IntakeEvidenceAttachment,
@@ -18,9 +22,19 @@ import type {
   InvestigationPriority,
   InvestigationSeverity,
   InvestigationStatus,
+  InvestigationWalletLink,
   LossConfidence,
+  NormalizedBlock,
+  PaginatedWalletCounterparties,
+  PaginatedWalletTimeline,
+  PaginatedWalletTransactions,
+  PaginatedWalletTransfers,
+  ProviderHealthStatus,
+  SupportedNetworkInfo,
   UpdateInvestigationPayload,
   UserSummary,
+  WalletIndicatorsList,
+  WalletProfile,
   WalletRole,
 } from "@blocktrace/shared-types";
 
@@ -550,6 +564,38 @@ export async function uploadIntakeEvidence(
   );
 }
 
+export type ApiAvailabilityState = "ready" | "degraded" | "unavailable";
+
+/**
+ * Probes backend readiness using HTTP status only so unauthenticated views
+ * never display internal dependency names or connection details.
+ */
+export async function fetchApiAvailability(
+  signal?: AbortSignal,
+): Promise<ApiAvailabilityState> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/ready`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      signal,
+    });
+    if (response.ok) {
+      return "ready";
+    }
+    if (response.status === 503) {
+      return "degraded";
+    }
+    return "unavailable";
+  } catch {
+    return "unavailable";
+  }
+}
+
+export function getEvidenceDownloadUrl(intakeId: string, attachmentId: string): string {
+  return `${API_BASE_URL}/api/v1/intakes/${encodeURIComponent(intakeId)}/evidence/${encodeURIComponent(attachmentId)}/download`;
+}
+
 export async function fetchIntakeAudit(
   intakeId: string,
 ): Promise<IntakeProcessingEvent[]> {
@@ -562,5 +608,184 @@ export async function fetchIntakeAudit(
       cache: "no-store",
     },
     "Failed to load intake audit history.",
+  );
+}
+
+export async function fetchSupportedNetworks(): Promise<SupportedNetworkInfo[]> {
+  return requestJson<SupportedNetworkInfo[]>(
+    "/api/v1/blockchain/networks",
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to load supported blockchain networks.",
+  );
+}
+
+export async function fetchProviderHealth(): Promise<ProviderHealthStatus[]> {
+  return requestJson<ProviderHealthStatus[]>(
+    "/api/v1/blockchain/providers/health",
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to check blockchain provider health.",
+  );
+}
+
+export async function fetchLatestBlock(network: ChainNetwork): Promise<NormalizedBlock> {
+  return requestJson<NormalizedBlock>(
+    `/api/v1/blockchain/${encodeURIComponent(network)}/blocks/latest`,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to retrieve latest block.",
+  );
+}
+
+export async function fetchAddressInfo(
+  network: ChainNetwork,
+  address: string,
+): Promise<BitcoinAddressInfo | EvmAddressInfo> {
+  return requestJson<BitcoinAddressInfo | EvmAddressInfo>(
+    `/api/v1/blockchain/${encodeURIComponent(network)}/addresses/${encodeURIComponent(address)}`,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to retrieve address information.",
+  );
+}
+
+export async function fetchTransactionInfo(
+  network: ChainNetwork,
+  txHash: string,
+): Promise<BitcoinTransaction | EvmTransaction> {
+  return requestJson<BitcoinTransaction | EvmTransaction>(
+    `/api/v1/blockchain/${encodeURIComponent(network)}/transactions/${encodeURIComponent(txHash)}`,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    },
+    "Failed to retrieve transaction information.",
+  );
+}
+
+export async function fetchWalletProfile(
+  network: ChainNetwork,
+  address: string,
+  refresh = false,
+): Promise<WalletProfile> {
+  const qs = refresh ? "?refresh=true" : "";
+  return requestJson<WalletProfile>(
+    `/api/v1/intelligence/wallets/${encodeURIComponent(network)}/${encodeURIComponent(address)}${qs}`,
+    { method: "GET", headers: { Accept: "application/json" }, credentials: "include", cache: "no-store" },
+    "Failed to retrieve wallet profile.",
+  );
+}
+
+export async function fetchWalletTransactions(
+  network: ChainNetwork,
+  address: string,
+  limit = 25,
+  offset = 0,
+): Promise<PaginatedWalletTransactions> {
+  return requestJson<PaginatedWalletTransactions>(
+    `/api/v1/intelligence/wallets/${encodeURIComponent(network)}/${encodeURIComponent(address)}/transactions?limit=${limit}&offset=${offset}`,
+    { method: "GET", headers: { Accept: "application/json" }, credentials: "include", cache: "no-store" },
+    "Failed to retrieve wallet transactions.",
+  );
+}
+
+export async function fetchWalletTransfers(
+  network: ChainNetwork,
+  address: string,
+  limit = 25,
+  offset = 0,
+): Promise<PaginatedWalletTransfers> {
+  return requestJson<PaginatedWalletTransfers>(
+    `/api/v1/intelligence/wallets/${encodeURIComponent(network)}/${encodeURIComponent(address)}/transfers?limit=${limit}&offset=${offset}`,
+    { method: "GET", headers: { Accept: "application/json" }, credentials: "include", cache: "no-store" },
+    "Failed to retrieve token transfers.",
+  );
+}
+
+export async function fetchWalletCounterparties(
+  network: ChainNetwork,
+  address: string,
+  limit = 25,
+  offset = 0,
+): Promise<PaginatedWalletCounterparties> {
+  return requestJson<PaginatedWalletCounterparties>(
+    `/api/v1/intelligence/wallets/${encodeURIComponent(network)}/${encodeURIComponent(address)}/counterparties?limit=${limit}&offset=${offset}`,
+    { method: "GET", headers: { Accept: "application/json" }, credentials: "include", cache: "no-store" },
+    "Failed to retrieve wallet counterparties.",
+  );
+}
+
+export async function fetchWalletTimeline(
+  network: ChainNetwork,
+  address: string,
+  limit = 25,
+  offset = 0,
+): Promise<PaginatedWalletTimeline> {
+  return requestJson<PaginatedWalletTimeline>(
+    `/api/v1/intelligence/wallets/${encodeURIComponent(network)}/${encodeURIComponent(address)}/timeline?limit=${limit}&offset=${offset}`,
+    { method: "GET", headers: { Accept: "application/json" }, credentials: "include", cache: "no-store" },
+    "Failed to retrieve wallet timeline.",
+  );
+}
+
+export async function fetchWalletIndicators(
+  network: ChainNetwork,
+  address: string,
+): Promise<WalletIndicatorsList> {
+  return requestJson<WalletIndicatorsList>(
+    `/api/v1/intelligence/wallets/${encodeURIComponent(network)}/${encodeURIComponent(address)}/indicators`,
+    { method: "GET", headers: { Accept: "application/json" }, credentials: "include", cache: "no-store" },
+    "Failed to retrieve wallet indicators.",
+  );
+}
+
+export async function fetchInvestigationWallets(
+  investigationId: string,
+): Promise<InvestigationWalletLink[]> {
+  return requestJson<InvestigationWalletLink[]>(
+    `/api/v1/investigations/${encodeURIComponent(investigationId)}/wallets`,
+    { method: "GET", headers: { Accept: "application/json" }, credentials: "include", cache: "no-store" },
+    "Failed to retrieve linked wallets.",
+  );
+}
+
+export async function linkWalletToInvestigation(
+  investigationId: string,
+  payload: {
+    network: ChainNetwork;
+    address: string;
+    intake_id?: string | null;
+    role_label?: string;
+    notes?: string;
+  },
+): Promise<InvestigationWalletLink> {
+  return requestJson<InvestigationWalletLink>(
+    `/api/v1/investigations/${encodeURIComponent(investigationId)}/wallets`,
+    {
+      method: "POST",
+      headers: buildCsrfHeaders(true),
+      credentials: "include",
+      body: JSON.stringify(payload),
+    },
+    "Failed to link wallet to investigation.",
   );
 }

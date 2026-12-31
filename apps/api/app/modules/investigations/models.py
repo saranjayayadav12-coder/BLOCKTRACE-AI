@@ -92,9 +92,21 @@ class Investigation(Base):
 
 
 class InvestigationAuditEvent(Base):
-    """Append-only application-level audit record for investigation changes."""
+    """Append-only, SHA-256 hash-chained audit record for investigation changes.
+
+    Legacy rows created prior to migration 0004 retain NULL chain columns so
+    they are explicitly distinguishable from cryptographically chained events.
+    """
 
     __tablename__ = "investigation_audit_events"
+    __table_args__ = (
+        Index(
+            "uq_investigation_audit_events_inv_seq",
+            "investigation_id",
+            "chain_seq",
+            unique=True,
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     investigation_id: Mapped[str] = mapped_column(
@@ -111,5 +123,9 @@ class InvestigationAuditEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, index=True
     )
+    # Cryptographic hash-chain columns (nullable for backward-compatible legacy rows).
+    chain_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    event_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     investigation: Mapped[Investigation] = relationship(back_populates="audit_events")

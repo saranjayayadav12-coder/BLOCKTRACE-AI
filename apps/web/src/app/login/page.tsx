@@ -8,13 +8,28 @@ import {
   Input,
   LoadingIndicator,
   PageContainer,
-  ProvenanceBadge,
 } from "@blocktrace/ui";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@/components/auth/AuthProvider";
-import { ApiRequestError } from "@/lib/api-client";
+import {
+  ApiRequestError,
+  fetchApiAvailability,
+  type ApiAvailabilityState,
+} from "@/lib/api-client";
 import { getSafeRedirectPath, validateLoginInput } from "@/lib/auth-helpers";
+
+type LoginApiStatus = "checking" | ApiAvailabilityState;
+
+const API_STATUS_META: Record<
+  LoginApiStatus,
+  { label: string; tone: "neutral" | "success" | "warning" | "critical" }
+> = {
+  checking: { label: "Checking API…", tone: "neutral" },
+  ready: { label: "API Ready", tone: "success" },
+  degraded: { label: "API Degraded", tone: "warning" },
+  unavailable: { label: "API Unavailable", tone: "critical" },
+};
 
 function LoginForm() {
   const { status, signIn } = useAuth();
@@ -26,12 +41,27 @@ function LoginForm() {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [apiStatus, setApiStatus] = useState<LoginApiStatus>("checking");
 
   useEffect(() => {
     if (status === "authenticated") {
       router.replace(redirectTarget);
     }
   }, [status, redirectTarget, router]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    void fetchApiAvailability(controller.signal).then((result) => {
+      if (active && !controller.signal.aborted) {
+        setApiStatus(result);
+      }
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, []);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -64,7 +94,9 @@ function LoginForm() {
           <Badge tone="accent" className="font-mono">
             BLOCKTRACE AI
           </Badge>
-          <ProvenanceBadge status="UNAVAILABLE" />
+          <Badge tone={API_STATUS_META[apiStatus].tone} className="font-mono">
+            {API_STATUS_META[apiStatus].label}
+          </Badge>
         </div>
         <h1 className="text-2xl font-semibold tracking-tight text-bt-text-primary">
           Investigator Sign In

@@ -23,6 +23,7 @@ from apps.api.app.core.config import get_settings
 from apps.api.app.core.provenance import ChainNetwork, ProvenanceStatus
 from apps.api.app.modules.auth.models import User
 from apps.api.app.modules.auth.permissions import Permission, has_permission
+from apps.api.app.modules.intake.audit_verify import compute_intake_audit_statuses
 from apps.api.app.modules.intake.lifecycle import (
     IdentifierVerificationStatus,
     IndicatorType,
@@ -68,8 +69,9 @@ from apps.api.app.modules.investigations.service import (
     can_view_investigation,
     get_investigation_or_raise,
 )
+from services.evidence.audit_chain import GENESIS_HASH, compute_event_hash
 from services.evidence.storage import S3StorageClient, StorageConfig, StorageError
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -143,15 +145,60 @@ async def _record_event(
     actor_id: str,
     event_type: IntakeEventType,
     metadata: dict[str, Any],
-) -> None:
+) -> IntakeProcessingEvent:
+    """Append a cryptographically hash-chained intake event inside caller's transaction."""
+    bind = session.get_bind()
+    lock_key = f"intake:{intake_id}"
+    if bind is not None and bind.dialect.name == "postgresql":
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+            {"lock_key": lock_key},
+        )
+
+    last_res = await session.execute(
+        select(IntakeProcessingEvent.chain_seq, IntakeProcessingEvent.event_hash)
+        .where(
+            IntakeProcessingEvent.intake_id == intake_id,
+            IntakeProcessingEvent.chain_seq.is_not(None),
+        )
+        .order_by(IntakeProcessingEvent.chain_seq.desc())
+        .limit(1)
+    )
+    last_row = last_res.first()
+    if last_row is None or last_row[0] is None or last_row[1] is None:
+        next_seq = 0
+        prev_hash = GENESIS_HASH
+    else:
+        next_seq = int(last_row[0]) + 1
+        prev_hash = str(last_row[1])
+
+    event_id = str(uuid4())
+    created_at = datetime.now(tz=UTC)
+    core_payload: dict[str, Any] = {
+        "seq": next_seq,
+        "event_id": event_id,
+        "investigation_id": lock_key,
+        "event_type": event_type.value,
+        "actor_id": actor_id,
+        "metadata": dict(metadata),
+        "created_at": created_at.isoformat(),
+    }
+    event_hash = compute_event_hash(prev_hash, core_payload)
+
     event = IntakeProcessingEvent(
+        id=event_id,
         intake_id=intake_id,
         actor_id=actor_id,
         event_type=event_type.value,
-        metadata_json=metadata,
+        metadata_json=dict(metadata),
+        created_at=created_at,
+        chain_seq=next_seq,
+        prev_hash=prev_hash,
+        event_hash=event_hash,
     )
     session.add(event)
     await session.flush()
+    return event
 
 
 async def _atomic_versioned_update(
@@ -914,15 +961,19 @@ async def list_intake_events(
         .where(IntakeProcessingEvent.intake_id == intake_id)
         .order_by(IntakeProcessingEvent.created_at.desc(), IntakeProcessingEvent.id.desc())
     )
-    events = result.scalars().all()
+    events = list(result.scalars().all())
+    status_map = compute_intake_audit_statuses(events)
     return [
         IntakeProcessingEventResponse(
             id=e.id,
             intake_id=e.intake_id,
             actor_id=e.actor_id,
-            event_type=IntakeEventType(e.event_type),
+            event_type=e.event_type,
             metadata_json=e.metadata_json,
             created_at=e.created_at,
+            chain_seq=e.chain_seq,
+            event_hash=e.event_hash,
+            chain_status=status_map[e.id],
         )
         for e in events
     ]

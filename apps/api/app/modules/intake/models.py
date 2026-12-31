@@ -215,9 +215,21 @@ class IntakeEvidenceAttachment(Base):
 
 
 class IntakeProcessingEvent(Base):
-    """Append-only application-level audit record for victim intake actions."""
+    """Append-only, SHA-256 hash-chained audit record for victim intake actions.
+
+    Separate from investigation_audit_events chains. Legacy rows created prior to
+    migration 0005 retain NULL chain columns so they are explicitly distinguishable.
+    """
 
     __tablename__ = "intake_processing_events"
+    __table_args__ = (
+        Index(
+            "uq_intake_processing_events_intake_seq",
+            "intake_id",
+            "chain_seq",
+            unique=True,
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     intake_id: Mapped[str] = mapped_column(
@@ -234,5 +246,9 @@ class IntakeProcessingEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, index=True
     )
+    # Cryptographic hash-chain columns (nullable for backward-compatible legacy rows).
+    chain_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    event_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     intake: Mapped[VictimIntakeSubmission] = relationship(back_populates="processing_events")

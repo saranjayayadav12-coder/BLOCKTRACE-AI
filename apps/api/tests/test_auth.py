@@ -331,6 +331,7 @@ async def test_full_auth_session_csrf_fixation_and_rbac_flow() -> None:
 
         # 14. Login rate limiting triggers 429
         login_rate_limiter.reset_all()
+        await login_rate_limiter.clear_async("testclient:brute@agency.example")
         for _ in range(5):
             r = client.post(
                 "/api/v1/auth/login",
@@ -342,6 +343,7 @@ async def test_full_auth_session_csrf_fixation_and_rbac_flow() -> None:
             json={"email": "brute@agency.example", "password": "wrong"},
         )
         assert limited.status_code == 429
+        await login_rate_limiter.clear_async("testclient:brute@agency.example")
 
         # Confirm User table never leaks via ORM helper check
         async with factory() as user_check:

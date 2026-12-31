@@ -2,10 +2,9 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from apps.api.app.modules.investigations.lifecycle import (
-    InvestigationEventType,
     InvestigationPriority,
     InvestigationSeverity,
     InvestigationStatus,
@@ -197,11 +196,21 @@ class InvestigationListResponse(BaseModel):
 
 
 class InvestigationAuditEventResponse(BaseModel):
-    """Append-only audit trail entry."""
+    """Append-only audit trail entry with verified internal chain status.
+
+    Statuses:
+    - CHAINED_VERIFIED: SHA-256 hash, prev_hash link, and sequence verified internally
+      (does NOT imply verification against an external signed checkpoint).
+    - LEGACY_UNCHAINED: pre-0004 row with NULL chain columns.
+    - INVALID: partial chain columns or failed cryptographic chain verification.
+    """
 
     id: str
     investigation_id: str
     actor: UserSummary | None
-    event_type: InvestigationEventType
+    event_type: str
     metadata_json: dict[str, Any]
     created_at: datetime
+    chain_seq: int | None = None
+    event_hash: str | None = None
+    chain_status: Literal["CHAINED_VERIFIED", "LEGACY_UNCHAINED", "INVALID"]

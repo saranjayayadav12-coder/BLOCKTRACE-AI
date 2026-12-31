@@ -14,9 +14,11 @@ import secrets
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 from apps.api.app.modules.auth.models import AccountStatus, User
 from apps.api.app.modules.auth.permissions import Permission, has_permission
+from apps.api.app.modules.investigations.audit_verify import _row_to_chained_event
 from apps.api.app.modules.investigations.lifecycle import (
     InvestigationEventType,
     InvestigationPriority,
@@ -39,7 +41,13 @@ from apps.api.app.modules.investigations.schemas import (
     UpdateInvestigationRequest,
     UserSummary,
 )
-from sqlalchemy import asc, desc, func, or_, select, update
+from services.evidence.audit_chain import (
+    GENESIS_HASH,
+    ChainedAuditEvent,
+    compute_event_hash,
+    verify_chain,
+)
+from sqlalchemy import asc, desc, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -150,15 +158,65 @@ async def _record_event(
     actor_id: str,
     event_type: InvestigationEventType,
     metadata: dict[str, Any],
-) -> None:
+) -> InvestigationAuditEvent:
+    """Append a cryptographically hash-chained audit event within the caller's transaction.
+
+    On PostgreSQL, acquires a transaction-scoped per-investigation advisory lock
+    (`pg_advisory_xact_lock(hashtextextended(:inv_id, 0))`) so concurrent writes to
+    the same investigation serialize cleanly without forking the chain, while writes
+    across different investigations proceed in parallel.
+    """
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:inv_id, 0))"),
+            {"inv_id": investigation_id},
+        )
+
+    last_res = await session.execute(
+        select(InvestigationAuditEvent.chain_seq, InvestigationAuditEvent.event_hash)
+        .where(
+            InvestigationAuditEvent.investigation_id == investigation_id,
+            InvestigationAuditEvent.chain_seq.is_not(None),
+        )
+        .order_by(InvestigationAuditEvent.chain_seq.desc())
+        .limit(1)
+    )
+    last_row = last_res.first()
+    if last_row is None or last_row[0] is None or last_row[1] is None:
+        next_seq = 0
+        prev_hash = GENESIS_HASH
+    else:
+        next_seq = int(last_row[0]) + 1
+        prev_hash = str(last_row[1])
+
+    event_id = str(uuid4())
+    created_at = datetime.now(tz=UTC)
+    core_payload: dict[str, Any] = {
+        "seq": next_seq,
+        "event_id": event_id,
+        "investigation_id": investigation_id,
+        "event_type": event_type.value,
+        "actor_id": actor_id,
+        "metadata": dict(metadata),
+        "created_at": created_at.isoformat(),
+    }
+    event_hash = compute_event_hash(prev_hash, core_payload)
+
     event = InvestigationAuditEvent(
+        id=event_id,
         investigation_id=investigation_id,
         actor_id=actor_id,
         event_type=event_type.value,
-        metadata_json=metadata,
+        metadata_json=dict(metadata),
+        created_at=created_at,
+        chain_seq=next_seq,
+        prev_hash=prev_hash,
+        event_hash=event_hash,
     )
     session.add(event)
     await session.flush()
+    return event
 
 
 async def serialize_investigation(
@@ -543,15 +601,6 @@ async def close_investigation(
         raise InvestigationError(
             "Closure reason must contain at least 5 non-whitespace characters."
         )
-    if expected_version is not None and expected_version != investigation.version:
-        raise InvestigationConflictError(
-            "Investigation was modified by another request. Refresh and try again."
-        )
-    cleaned_reason = closure_reason.strip()
-    if len(cleaned_reason) < 5:
-        raise InvestigationError(
-            "Closure reason must contain at least 5 non-whitespace characters."
-        )
     if not can_transition(investigation.status, InvestigationStatus.CLOSED):
         raise InvestigationConflictError(
             f"Cannot close investigation from status {investigation.status}."
@@ -624,19 +673,54 @@ async def reopen_investigation(
     return await _reload_investigation(session, investigation.id)
 
 
+def _compute_audit_statuses(events: list[InvestigationAuditEvent]) -> dict[str, str]:
+    """Compute honest per-event internal chain verification status.
+
+    Returns CHAINED_VERIFIED only when sequence, prev_hash link, and SHA-256
+    digest actually verify against the internal chain (NOT external checkpoints).
+    """
+    statuses: dict[str, str] = {}
+    chained_rows: list[InvestigationAuditEvent] = []
+    chained_items: list[ChainedAuditEvent] = []
+
+    for e in sorted(
+        events,
+        key=lambda r: (r.chain_seq is None, r.chain_seq if r.chain_seq is not None else 0, r.id),
+    ):
+        if e.chain_seq is None and e.prev_hash is None and e.event_hash is None:
+            statuses[e.id] = "LEGACY_UNCHAINED"
+        elif e.chain_seq is None or e.prev_hash is None or e.event_hash is None:
+            statuses[e.id] = "INVALID"
+        else:
+            chained_rows.append(e)
+            chained_items.append(_row_to_chained_event(e))
+
+    if chained_items:
+        verification = verify_chain(chained_items)
+        if verification.valid:
+            for r in chained_rows:
+                statuses[r.id] = "CHAINED_VERIFIED"
+        else:
+            fail_idx = verification.failure_index if verification.failure_index is not None else 0
+            for idx, r in enumerate(chained_rows):
+                statuses[r.id] = "CHAINED_VERIFIED" if idx < fail_idx else "INVALID"
+    return statuses
+
+
 async def list_audit_events(
     session: AsyncSession,
     investigation_id: str,
     actor: User,
 ) -> list[InvestigationAuditEventResponse]:
-    """Return append-only audit history for an authorized investigation."""
+    """Return append-only audit history with live internal chain verification."""
     await get_investigation_or_raise(session, investigation_id, actor)
     result = await session.execute(
         select(InvestigationAuditEvent)
         .where(InvestigationAuditEvent.investigation_id == investigation_id)
         .order_by(InvestigationAuditEvent.created_at.desc(), InvestigationAuditEvent.id.desc())
     )
-    events = result.scalars().all()
+    events = list(result.scalars().all())
+    status_map = _compute_audit_statuses(events)
     actor_ids = {e.actor_id for e in events if e.actor_id}
     users_map = await _load_users_map(session, actor_ids)
     return [
@@ -644,9 +728,12 @@ async def list_audit_events(
             id=e.id,
             investigation_id=e.investigation_id,
             actor=users_map.get(e.actor_id) if e.actor_id else None,
-            event_type=InvestigationEventType(e.event_type),
+            event_type=e.event_type,
             metadata_json=e.metadata_json,
             created_at=e.created_at,
+            chain_seq=e.chain_seq,
+            event_hash=e.event_hash,
+            chain_status=status_map[e.id],  # type: ignore[arg-type]
         )
         for e in events
     ]

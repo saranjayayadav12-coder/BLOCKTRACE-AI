@@ -371,12 +371,21 @@ async def download_intake_evidence(
 ) -> Response:
     try:
         attachment, content = await download_evidence(db, intake_id, attachment_id, auth.user)
+        safe_header_name = (
+            attachment.original_filename.replace('"', "")
+            .replace("\\", "")
+            .replace("\r", "")
+            .replace("\n", "")
+            .strip()
+            or "evidence"
+        )
         return Response(
             content=content,
             media_type="application/octet-stream",
             headers={
-                "Content-Disposition": f'attachment; filename="{attachment.original_filename}"',
+                "Content-Disposition": f'attachment; filename="{safe_header_name}"',
                 "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
                 "X-Evidence-SHA256": attachment.sha256_digest,
             },
         )

@@ -95,6 +95,9 @@ async def login(
         ip_address=ip_addr,
         previous_raw_token=previous_token,
     )
+    # Commit session durably before sending Set-Cookie so immediate follow-up
+    # requests never race the yield-dependency commit on PostgreSQL.
+    await db.commit()
 
     max_age = settings.session_ttl_minutes * 60
     response.set_cookie(
@@ -135,6 +138,7 @@ async def logout(
     raw_token = request.cookies.get(settings.session_cookie_name)
     if raw_token:
         await revoke_session_by_token(db, raw_token)
+        await db.commit()
     response.delete_cookie(
         key=settings.session_cookie_name,
         path="/",
@@ -194,6 +198,7 @@ async def provision_user(
             detail=str(exc),
         ) from exc
 
+    await db.commit()
     logger.info(
         "auth_user_created=ok actor_id=%s target_id=%s role=%s",
         auth.user.id,

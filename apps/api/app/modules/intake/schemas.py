@@ -8,7 +8,6 @@ from apps.api.app.core.provenance import ChainNetwork, ProvenanceStatus
 from apps.api.app.modules.intake.lifecycle import (
     IdentifierVerificationStatus,
     IndicatorType,
-    IntakeEventType,
     IntakeStatus,
     LossConfidence,
     WalletRole,
@@ -192,12 +191,17 @@ class EvidenceAttachmentResponse(BaseModel):
 
 
 class IntakeProcessingEventResponse(BaseModel):
+    """Append-only intake audit entry with verified internal chain status."""
+
     id: str
     intake_id: str
     actor_id: str | None
-    event_type: IntakeEventType
+    event_type: str
     metadata_json: dict[str, Any]
     created_at: datetime
+    chain_seq: int | None = None
+    event_hash: str | None = None
+    chain_status: str = "LEGACY_UNCHAINED"
 
 
 class IntakeListItem(BaseModel):

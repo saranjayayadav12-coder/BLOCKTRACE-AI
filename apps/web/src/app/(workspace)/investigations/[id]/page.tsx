@@ -1,10 +1,13 @@
 "use client";
 
 import type {
+  ChainNetwork,
+  IntakeListItem,
   InvestigationAuditEvent,
   InvestigationDetail,
   InvestigationPriority,
   InvestigationSeverity,
+  InvestigationWalletLink,
   UserSummary,
 } from "@blocktrace/shared-types";
 import {
@@ -38,6 +41,9 @@ import {
   fetchAssignableUsers,
   fetchInvestigation,
   fetchInvestigationAudit,
+  fetchInvestigationWallets,
+  linkWalletToInvestigation,
+  listInvestigationIntakes,
   reopenInvestigation,
   updateInvestigation,
 } from "@/lib/api-client";
@@ -48,6 +54,15 @@ import {
   STATUS_BADGE_TONE,
   STATUS_LABELS,
 } from "@/lib/investigation-helpers";
+import {
+  SUPPORTED_WALLET_NETWORKS,
+  buildLinkWalletPayload,
+  buildWalletWorkspaceHref,
+  deriveLinkedWalletsKpi,
+  formatWalletLinkError,
+  isWalletAlreadyLinked,
+  validateWalletLinkInput,
+} from "@/lib/wallet-helpers";
 
 export default function InvestigationDetailPage() {
   const params = useParams<{ id: string }>();
@@ -77,6 +92,40 @@ export default function InvestigationDetailPage() {
   const [closureReason, setClosureReason] = useState("");
   const [selectedAssignee, setSelectedAssignee] = useState("");
 
+  const [linkedWallets, setLinkedWallets] = useState<InvestigationWalletLink[]>([]);
+  const [intakes, setIntakes] = useState<IntakeListItem[]>([]);
+  const [walletsLoading, setWalletsLoading] = useState(false);
+  const [walletsError, setWalletsError] = useState<string | null>(null);
+  const [walletNetwork, setWalletNetwork] = useState<ChainNetwork>("ethereum");
+  const [walletAddress, setWalletAddress] = useState("");
+  const [walletIntakeId, setWalletIntakeId] = useState("");
+  const [walletNotes, setWalletNotes] = useState("");
+  const [walletBusy, setWalletBusy] = useState(false);
+  const [walletFormError, setWalletFormError] = useState<string | null>(null);
+  const [walletFormMessage, setWalletFormMessage] = useState<string | null>(null);
+
+  const loadWallets = useCallback(async () => {
+    if (!id) return;
+    setWalletsLoading(true);
+    setWalletsError(null);
+    try {
+      const [walletRows, intakeRes] = await Promise.all([
+        fetchInvestigationWallets(id),
+        listInvestigationIntakes(id).catch(() => ({ items: [] as IntakeListItem[] })),
+      ]);
+      setLinkedWallets(walletRows);
+      setIntakes(intakeRes.items);
+    } catch (err) {
+      if (err instanceof ApiRequestError) {
+        setWalletsError(formatWalletLinkError(err.status, err.message));
+      } else {
+        setWalletsError("Unable to load linked wallets.");
+      }
+    } finally {
+      setWalletsLoading(false);
+    }
+  }, [id]);
+
   const load = useCallback(async () => {
     if (!id) return;
     setLoading(true);
@@ -93,6 +142,7 @@ export default function InvestigationDetailPage() {
       setEditSeverity(inv.severity);
       setEditPriority(inv.priority);
       setSelectedAssignee(inv.assigned_to?.id ?? "");
+      void loadWallets();
       if (canAssign) {
         const users = await fetchAssignableUsers();
         setAssignableUsers(users);
@@ -106,7 +156,59 @@ export default function InvestigationDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [id, canAssign]);
+  }, [id, canAssign, loadWallets]);
+
+  const handleLinkWallet = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!id || walletBusy) return;
+    setWalletFormError(null);
+    setWalletFormMessage(null);
+
+    if (!canWrite) {
+      setWalletFormError("Permission denied: linking wallets requires investigations:write.");
+      return;
+    }
+
+    const validation = validateWalletLinkInput(walletNetwork, walletAddress);
+    if (!validation.valid) {
+      setWalletFormError(validation.error);
+      return;
+    }
+
+    if (isWalletAlreadyLinked(linkedWallets, walletNetwork, validation.normalized)) {
+      setWalletFormError("This wallet is already linked to this investigation.");
+      return;
+    }
+
+    setWalletBusy(true);
+    try {
+      const payload = buildLinkWalletPayload({
+        network: walletNetwork,
+        address: validation.normalized,
+        intakeId: walletIntakeId || null,
+        notes: walletNotes,
+      });
+      await linkWalletToInvestigation(id, payload);
+      setWalletAddress("");
+      setWalletIntakeId("");
+      setWalletNotes("");
+      setWalletFormMessage("Wallet linked and synchronized with the blockchain provider.");
+      const [updatedWallets, updatedAudit] = await Promise.all([
+        fetchInvestigationWallets(id),
+        fetchInvestigationAudit(id),
+      ]);
+      setLinkedWallets(updatedWallets);
+      setAudit(updatedAudit);
+    } catch (err) {
+      if (err instanceof ApiRequestError) {
+        setWalletFormError(formatWalletLinkError(err.status, err.message));
+      } else {
+        setWalletFormError("Unable to link wallet to investigation.");
+      }
+    } finally {
+      setWalletBusy(false);
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -242,12 +344,24 @@ export default function InvestigationDetailPage() {
           supportingText="Evidence vault not connected"
           badge={<ProvenanceBadge status="UNAVAILABLE" />}
         />
-        <MetricDisplay
-          label="Suspect Wallets"
-          value={detail.evidence_summary.wallet_count}
-          supportingText="No wallets associated yet"
-          badge={<ProvenanceBadge status="UNAVAILABLE" />}
-        />
+        {(() => {
+          const kpi = deriveLinkedWalletsKpi(linkedWallets, {
+            loading: walletsLoading,
+            error: walletsError,
+          });
+          return (
+            <MetricDisplay
+              label="Linked Wallets"
+              value={kpi.count}
+              supportingText={kpi.supportingText}
+              badge={
+                kpi.provenanceStatus ? (
+                  <ProvenanceBadge status={kpi.provenanceStatus} />
+                ) : undefined
+              }
+            />
+          );
+        })()}
         <MetricDisplay
           label="Transactions Analyzed"
           value={detail.evidence_summary.transaction_count}
@@ -504,24 +618,187 @@ export default function InvestigationDetailPage() {
       </ResponsiveGrid>
 
       <Panel
-        title="Investigative Modules"
-        description="Honest module status — no blockchain analysis has been executed yet."
+        title="Linked Wallets & Intelligence"
+        description="Real blockchain wallets associated with this investigation (Phase 07). Linking a wallet emits a hash-chained WALLET_LINKED audit event."
       >
-        <ResponsiveGrid columns={2}>
-          <EmptyState
-            title="No wallets associated"
-            description="Suspect wallet intake and validation will be implemented in a subsequent phase."
-          />
-          <EmptyState
-            title="No transactions analyzed"
-            description="Blockchain provider integration and multi-hop tracing are not yet connected."
-          />
-        </ResponsiveGrid>
+        <div className="space-y-4">
+          {walletsError ? (
+            <Alert tone="warning" title="Wallet lookup error" description={walletsError} />
+          ) : null}
+
+          {walletsLoading ? (
+            <LoadingIndicator label="Loading linked wallets…" />
+          ) : linkedWallets.length === 0 ? (
+            <EmptyState
+              title="No wallets linked yet"
+              description="Link a reported Bitcoin or EVM wallet address below to retrieve live intelligence and attach it to this case."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[680px] text-left text-xs">
+                <thead className="border-b border-[var(--bt-border-subtle)] text-[var(--bt-text-muted)]">
+                  <tr>
+                    <th className="px-3 py-2">Network</th>
+                    <th className="px-3 py-2">Address</th>
+                    <th className="px-3 py-2">Balance</th>
+                    <th className="px-3 py-2">Role</th>
+                    <th className="px-3 py-2">Provenance</th>
+                    <th className="px-3 py-2">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--bt-border-subtle)]">
+                  {linkedWallets.map((item) => (
+                    <tr key={item.id}>
+                      <td className="px-3 py-2 uppercase">{item.wallet.network}</td>
+                      <td className="px-3 py-2">
+                        <MonoValue value={item.wallet.address_original} />
+                      </td>
+                      <td className="px-3 py-2 font-mono">
+                        {item.wallet.balance_decimal !== null
+                          ? `${item.wallet.balance_decimal} ${item.wallet.native_symbol}`
+                          : "UNAVAILABLE"}
+                      </td>
+                      <td className="px-3 py-2">
+                        <Badge tone="neutral">{item.role_label}</Badge>
+                      </td>
+                      <td className="px-3 py-2">
+                        <ProvenanceBadge status={item.wallet.provenance_status} />
+                      </td>
+                      <td className="px-3 py-2">
+                        <Link
+                          href={buildWalletWorkspaceHref(
+                            item.wallet.network,
+                            item.wallet.address_original,
+                          )}
+                          className="font-medium text-bt-accent hover:underline"
+                        >
+                          Open Intelligence →
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {canWrite ? (
+            <form
+              onSubmit={(e) => void handleLinkWallet(e)}
+              className="space-y-3 border-t border-[var(--bt-border-subtle)] pt-4"
+            >
+              <p className="text-xs font-medium text-bt-text-secondary">
+                Link Wallet to Investigation
+              </p>
+              {walletFormError ? (
+                <Alert tone="warning" title="Cannot link wallet" description={walletFormError} />
+              ) : null}
+              {walletFormMessage ? (
+                <Alert tone="info" title="Wallet linked" description={walletFormMessage} />
+              ) : null}
+              <div className="grid gap-3 md:grid-cols-3">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="link-wallet-network"
+                    className="block text-xs font-medium text-bt-text-secondary"
+                  >
+                    Network
+                  </label>
+                  <Select
+                    id="link-wallet-network"
+                    name="wallet_network"
+                    value={walletNetwork}
+                    disabled={walletBusy}
+                    onChange={(e) => {
+                      setWalletNetwork(e.target.value as ChainNetwork);
+                      setWalletFormError(null);
+                    }}
+                  >
+                    {SUPPORTED_WALLET_NETWORKS.map((net) => (
+                      <option key={net.value} value={net.value}>
+                        {net.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="link-wallet-address"
+                    className="block text-xs font-medium text-bt-text-secondary"
+                  >
+                    Wallet Address
+                  </label>
+                  <Input
+                    id="link-wallet-address"
+                    name="wallet_address"
+                    monospace
+                    disabled={walletBusy}
+                    value={walletAddress}
+                    onChange={(e) => {
+                      setWalletAddress(e.target.value);
+                      setWalletFormError(null);
+                    }}
+                    placeholder={
+                      walletNetwork === "bitcoin" ? "bc1... or 1..." : "0x..."
+                    }
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="link-wallet-intake-id"
+                    className="block text-xs font-medium text-bt-text-secondary"
+                  >
+                    Intake Submission (Optional)
+                  </label>
+                  <Select
+                    id="link-wallet-intake-id"
+                    name="intake_id"
+                    value={walletIntakeId}
+                    disabled={walletBusy}
+                    onChange={(e) => setWalletIntakeId(e.target.value)}
+                  >
+                    <option value="">No intake linked (optional)</option>
+                    {intakes.map((intake) => (
+                      <option key={intake.id} value={intake.id}>
+                        {intake.reference_id} ({intake.status})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="flex-1 space-y-1">
+                  <label
+                    htmlFor="link-wallet-notes"
+                    className="block text-xs font-medium text-bt-text-secondary"
+                  >
+                    Forensic Notes (Optional)
+                  </label>
+                  <Input
+                    id="link-wallet-notes"
+                    name="wallet_notes"
+                    disabled={walletBusy}
+                    value={walletNotes}
+                    onChange={(e) => setWalletNotes(e.target.value)}
+                    placeholder="Optional forensic notes (e.g., reported by victim)"
+                  />
+                </div>
+                <Button type="submit" variant="primary" size="sm" loading={walletBusy}>
+                  Link Wallet
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <p className="border-t border-[var(--bt-border-subtle)] pt-3 text-xs text-[var(--bt-text-muted)]">
+              Read-only access. Linking wallets requires investigations:write permission.
+            </p>
+          )}
+        </div>
       </Panel>
 
       <Panel
         title="Audit History (Append-Only)"
-        description="Application-level record of persisted case mutations."
+        description="Per-investigation SHA-256 hash-chained events. Legacy pre-0004 entries are labeled LEGACY_UNCHAINED."
       >
         {audit.length === 0 ? (
           <EmptyState
@@ -530,20 +807,42 @@ export default function InvestigationDetailPage() {
           />
         ) : (
           <ul className="space-y-2">
-            {audit.map((ev) => (
-              <li
-                key={ev.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--bt-radius-md)] border border-[var(--bt-border-subtle)] bg-[var(--bt-surface-muted)] px-3 py-2 text-xs"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone="neutral">{ev.event_type}</Badge>
-                  <span className="text-[var(--bt-text-primary)]">
-                    {ev.actor ? ev.actor.display_name : "System"}
-                  </span>
-                </div>
-                <TimestampDisplay isoTimestamp={ev.created_at} />
-              </li>
-            ))}
+            {audit.map((ev) => {
+              const chainStatus = ev.chain_status ?? "LEGACY_UNCHAINED";
+              const chainTone =
+                chainStatus === "CHAINED_VERIFIED"
+                  ? "info"
+                  : chainStatus === "INVALID"
+                    ? "critical"
+                    : "warning";
+              return (
+                <li
+                  key={ev.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--bt-radius-md)] border border-[var(--bt-border-subtle)] bg-[var(--bt-surface-muted)] px-3 py-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="neutral">{ev.event_type}</Badge>
+                    <Badge tone={chainTone} className="font-mono text-[10px]">
+                      {chainStatus}
+                    </Badge>
+                    {ev.chain_seq !== null && ev.chain_seq !== undefined ? (
+                      <span className="font-mono text-[10px] text-[var(--bt-text-muted)]">
+                        #{ev.chain_seq}
+                      </span>
+                    ) : null}
+                    {ev.event_hash ? (
+                      <span className="font-mono text-[10px] text-[var(--bt-text-muted)]">
+                        {ev.event_hash.slice(0, 12)}…
+                      </span>
+                    ) : null}
+                    <span className="text-[var(--bt-text-primary)]">
+                      {ev.actor ? ev.actor.display_name : "System"}
+                    </span>
+                  </div>
+                  <TimestampDisplay isoTimestamp={ev.created_at} />
+                </li>
+              );
+            })}
           </ul>
         )}
       </Panel>

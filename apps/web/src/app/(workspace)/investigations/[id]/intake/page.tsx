@@ -31,7 +31,7 @@ import {
 } from "@blocktrace/ui";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import {
   addIntakeIndicator,
@@ -41,6 +41,7 @@ import {
   createIntakeDraft,
   fetchIntakeAudit,
   fetchIntakeDetail,
+  getEvidenceDownloadUrl,
   listInvestigationIntakes,
   rejectIntake,
   transitionIntakeAction,
@@ -87,6 +88,7 @@ export default function InvestigationIntakePage() {
   const [indicatorValue, setIndicatorValue] = useState("");
   const [rejectReason, setRejectReason] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadList = useCallback(async () => {
     if (!investigationId) return;
@@ -255,6 +257,9 @@ export default function InvestigationIntakePage() {
     try {
       const att = await uploadIntakeEvidence(selected.id, selectedFile);
       setSelectedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       await refreshSelected(selected.id);
       setMessage(`Evidence uploaded (SHA-256: ${att.sha256_digest.slice(0, 12)}…).`);
     } catch (err) {
@@ -691,6 +696,7 @@ export default function InvestigationIntakePage() {
                 {canWrite && selected.status !== "REJECTED" && selected.status !== "LINKED_TO_INVESTIGATION" ? (
                   <form onSubmit={(e) => void handleUploadEvidence(e)} className="space-y-2">
                     <input
+                      ref={fileInputRef}
                       type="file"
                       accept=".png,.jpg,.jpeg,.pdf,.txt,.csv,.json,.eml"
                       onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
@@ -710,10 +716,19 @@ export default function InvestigationIntakePage() {
                 {selected.evidence_attachments.map((att) => (
                   <div
                     key={att.id}
-                    className="space-y-1 rounded-[var(--bt-radius-md)] border border-[var(--bt-border-subtle)] bg-[var(--bt-surface-muted)] p-2.5 text-xs"
+                    className="space-y-1.5 rounded-[var(--bt-radius-md)] border border-[var(--bt-border-subtle)] bg-[var(--bt-surface-muted)] p-2.5 text-xs"
                   >
-                    <p className="font-medium text-bt-text-primary">{att.original_filename}</p>
-                    <p className="font-mono text-[10px] text-bt-text-muted">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-medium text-bt-text-primary">{att.original_filename}</p>
+                      <a
+                        href={getEvidenceDownloadUrl(selected.id, att.id)}
+                        rel="noopener"
+                        className="font-mono text-[11px] text-[var(--bt-accent-primary)] hover:underline"
+                      >
+                        Download ({att.size_bytes} B)
+                      </a>
+                    </div>
+                    <p className="break-all font-mono text-[10px] text-bt-text-muted">
                       SHA-256: {att.sha256_digest}
                     </p>
                   </div>
@@ -722,20 +737,47 @@ export default function InvestigationIntakePage() {
             </Panel>
           </ResponsiveGrid>
 
-          <Panel title="Intake Audit History (Append-Only)">
+          <Panel
+            title="Intake Audit History (Append-Only)"
+            description="Per-intake SHA-256 hash-chained events (separate from investigation chains)."
+          >
             {events.length === 0 ? (
               <EmptyState title="No events recorded" description="Actions are logged server-side." />
             ) : (
               <ul className="space-y-2">
-                {events.map((ev) => (
-                  <li
-                    key={ev.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--bt-radius-md)] border border-[var(--bt-border-subtle)] bg-[var(--bt-surface-muted)] px-3 py-2 text-xs"
-                  >
-                    <Badge tone="neutral">{ev.event_type}</Badge>
-                    <TimestampDisplay isoTimestamp={ev.created_at} />
-                  </li>
-                ))}
+                {events.map((ev) => {
+                  const chainStatus = ev.chain_status ?? "LEGACY_UNCHAINED";
+                  const chainTone =
+                    chainStatus === "CHAINED_VERIFIED"
+                      ? "info"
+                      : chainStatus === "INVALID"
+                        ? "critical"
+                        : "warning";
+                  return (
+                    <li
+                      key={ev.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--bt-radius-md)] border border-[var(--bt-border-subtle)] bg-[var(--bt-surface-muted)] px-3 py-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone="neutral">{ev.event_type}</Badge>
+                        <Badge tone={chainTone} className="font-mono text-[10px]">
+                          {chainStatus}
+                        </Badge>
+                        {ev.chain_seq !== null && ev.chain_seq !== undefined ? (
+                          <span className="font-mono text-[10px] text-[var(--bt-text-muted)]">
+                            #{ev.chain_seq}
+                          </span>
+                        ) : null}
+                        {ev.event_hash ? (
+                          <span className="font-mono text-[10px] text-[var(--bt-text-muted)]">
+                            {ev.event_hash.slice(0, 12)}…
+                          </span>
+                        ) : null}
+                      </div>
+                      <TimestampDisplay isoTimestamp={ev.created_at} />
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Panel>

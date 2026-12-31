@@ -40,6 +40,7 @@ class InvestigationEventType(StrEnum):
     STATUS_CHANGED = "STATUS_CHANGED"
     CLOSED = "CLOSED"
     REOPENED = "REOPENED"
+    WALLET_LINKED = "WALLET_LINKED"
 
 
 ALLOWED_TRANSITIONS: dict[InvestigationStatus, frozenset[InvestigationStatus]] = {

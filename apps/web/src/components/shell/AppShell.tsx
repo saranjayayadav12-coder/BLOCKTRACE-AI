@@ -197,10 +197,10 @@ export function AppShell({ children }: AppShellProps) {
         {!collapsed ? (
           <div className="border-t border-[var(--bt-border-subtle)] px-4 py-3">
             <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--bt-text-muted)]">
-              Phase 02 — App Shell
+              Auth · Cases · Intake
             </p>
             <p className="mt-0.5 text-[11px] text-[var(--bt-text-muted)]">
-              Modules not yet connected
+              Blockchain tracing pending
             </p>
           </div>
         ) : null}

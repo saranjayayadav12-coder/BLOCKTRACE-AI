@@ -9,7 +9,7 @@
     "start": "next start --port 3000",
     "lint": "eslint src --max-warnings 0",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/lib/navigation.test.ts src/lib/auth-helpers.test.ts src/lib/investigation-helpers.test.ts"
+    "test": "node --test src/lib/navigation.test.ts src/lib/auth-helpers.test.ts src/lib/investigation-helpers.test.ts src/lib/wallet-helpers.test.ts"
   },
   "dependencies": {
     "@blocktrace/shared-types": "workspace:*",

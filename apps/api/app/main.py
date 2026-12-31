@@ -10,7 +10,9 @@ from apps.api.app.core.logging import configure_logging
 from apps.api.app.core.redis import redis_manager
 from apps.api.app.db.session import db_manager
 from apps.api.app.modules.auth.router import router as auth_router
+from apps.api.app.modules.blockchain.router import router as blockchain_router
 from apps.api.app.modules.intake.router import router as intake_router
+from apps.api.app.modules.intelligence.router import router as intelligence_router
 from apps.api.app.modules.investigations.router import router as investigations_router
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -38,8 +40,8 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         version=settings.app_version,
         description=(
-            "BLOCKTRACE AI modular monolith API foundation (SIH26183). "
-            "Domain modules are not implemented yet."
+            "BLOCKTRACE AI modular monolith API (SIH26183): authentication, "
+            "investigations, victim intelligence intake, and blockchain provider integration."
         ),
         docs_url="/docs" if settings.app_env != "production" else None,
         redoc_url="/redoc" if settings.app_env != "production" else None,
@@ -64,12 +66,16 @@ def create_app() -> FastAPI:
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         return response
 
     application.include_router(health_router)
     application.include_router(auth_router)
+    application.include_router(blockchain_router)
     application.include_router(investigations_router)
     application.include_router(intake_router)
+    application.include_router(intelligence_router)
     return application
 
 
